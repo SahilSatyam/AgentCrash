@@ -23,9 +23,12 @@ REDACTED_EMAIL = "redacted@example.com"
 REDACTED_CARD = "4111111111111111"
 
 _SENSITIVE_PATTERNS = ("*_token", "*secret*", "*key*")
+#: Matched on the end of a key, so ``max_tokens`` and ``tokens_used`` stay readable.
+_SENSITIVE_SUFFIXES = ("password", "passwd", "token", "authorization", "cookie")
 _EXEMPT_KEYS = {"idempotency_key"}
 
-_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+#: Every quantifier is bounded: unbounded ones take quadratic time on long inputs.
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]{1,256}@[A-Za-z0-9.-]{1,255}\.[A-Za-z]{2,63}")
 _CARD_RE = re.compile(r"\b\d(?:[ \-]?\d){12,18}\b")
 _JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
 _CLOUD_TOKEN_RE = re.compile(
@@ -72,11 +75,32 @@ def _luhn_checksum(digits: str) -> bool:
     return total % 10 == 0
 
 
-@functools.lru_cache(maxsize=4096)
 def _is_sensitive_key(key: str) -> bool:
     if key in _EXEMPT_KEYS:
         return False
-    return _SENSITIVE_KEY_RE.match(key.lower()) is not None
+    lowered = key.lower()
+    return lowered.endswith(_SENSITIVE_SUFFIXES) or _SENSITIVE_KEY_RE.match(lowered) is not None
+
+
+@functools.lru_cache(maxsize=4096)
+def _clean_key(key: str) -> tuple[str, bool]:
+    """A mapping key with PII scrubbed, and whether its value must be masked."""
+    return _scrub_str(key), _is_sensitive_key(key)
+
+
+def _redact_mapping(obj: dict) -> dict:
+    out: dict[Any, Any] = {}
+    suffixes: dict[str, int] = {}
+    for key, value in obj.items():
+        name, masked = _clean_key(key) if isinstance(key, str) else (key, False)
+        if name in out:  # keys that scrub to the same text must not overwrite each other
+            number = suffixes.get(name, 1) + 1
+            while f"{name}#{number}" in out:
+                number += 1
+            suffixes[name] = number
+            name = f"{name}#{number}"
+        out[name] = REDACTED if masked else redact(value)
+    return out
 
 
 def _scrub_str(value: str) -> str:
@@ -104,18 +128,17 @@ def redact(obj: Any) -> Any:
     """Recursively redact secrets/PII-shaped values in ``obj``.
 
     Rules (docs 11 S5-S6): mapping keys matching ``*_token`` / ``*secret*``
-    / ``*key*`` (except ``idempotency_key``) have their value replaced;
-    email shapes and card-like digit runs inside strings are replaced with
-    fixed synthetic constants.
+    / ``*key*`` (except ``idempotency_key``), or ending in ``password`` /
+    ``passwd`` / ``token`` / ``authorization`` / ``cookie``, have their value
+    replaced; email shapes, card-like digit runs and tokens inside strings,
+    keys included, are replaced with fixed synthetic constants. Keys that
+    become equal get a ``#2``, ``#3``, ... suffix.
     """
     kind = type(obj)
     if kind is str:
         return _scrub_str(obj)
     if kind is dict or isinstance(obj, dict):
-        return {
-            key: (REDACTED if isinstance(key, str) and _is_sensitive_key(key) else redact(value))
-            for key, value in obj.items()
-        }
+        return _redact_mapping(obj)
     if kind is list or isinstance(obj, list):
         return [redact(item) for item in obj]
     if isinstance(obj, str):

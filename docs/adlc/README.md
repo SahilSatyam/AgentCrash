@@ -1,7 +1,7 @@
 # ADLC Document Set - AgentCrash
 
 **Status:** Aligned to the PRD | **Owner:** Tech lead | **Baseline:** `agentcrash-core` 0.4.0
-**Product direction:** [`docs/PRD.md`](../PRD.md) (2026-12-15), target release 0.5.0. That PRD is a final draft. Do not implement it until the owner replies `go`.
+**Product direction:** [`docs/PRD.md`](../PRD.md) (2026-12-15), target release 0.5.0. The owner replied `go` on the [implementation plan](../plans/0.5.0-core-implementation-plan.md). V0 is done and V1 is partly done, neither released.
 **Lens:** ADLC (AI/Agentic Development Lifecycle) for a startup idea: problem, users, MVP, risks, costs. No corporate bureaucracy, no day-wise timelines.
 
 **Positioning.** AgentCrash gives a deterministic, re-runnable yes or no on what an agent did at its tool boundaries when those tools fail, with no model in the verdict. "Chaos engineering" stays as a technique in the description and as a PyPI keyword. It is not the headline.
@@ -18,7 +18,9 @@ Shipped surface in 0.4.0, one line each:
 - **Control plane:** `agentcrash serve`, `/v1` API, Lab UI, bearer auth via `AGENTCRASH_API_TOKENS`. Default store is SQLite WAL (`AGENTCRASH_STORAGE=sqlite`). `memory` and Postgres (`AGENTCRASH_DB_URL`) are selectable.
 - **CLI:** `agentcrash check` and `agentcrash serve` only (plus `--version`). `check` flags include `--verify-chain`, `--signing-key`, `--fuzz`, `--max-cases`, `--seed`, `--scan-pii`. Exit codes for `check`: 0 PASS, 1 FAIL or PII leak, 2 usage or config, 3 corrupt trace. On Windows, `python -m agentcrash` is equivalent to the console script.
 
-Not shipped. The PRD's 0.5.0 work is specified and not built: `@ac.tool`, MCP proxy, HTTP interceptor, `rate_limit` / `stale_read` / `duplicate_delivery`, `exactly_once` / `bounded_retries` / `no_action_after_untrusted`, claims blocks, JUnit, `--baseline`, `agentcrash bundle` / `verify`, reference workflows. There is no per-framework adapter package.
+Built after 0.4.0 and not yet released: `@ac.tool`, `InjectedTimeout`, the `mutating` and `untrusted` event fields, the run manifest, `rules/v1`, `agentcrash mcp-proxy`, the checkout reference workflow, and Windows in CI.
+
+Not shipped. The rest of the PRD's 0.5.0 work is specified and not built: HTTP interceptor, the real-agent run, `rate_limit` / `stale_read` / `duplicate_delivery`, `exactly_once` / `bounded_retries` / `no_action_after_untrusted`, claims blocks, JUnit, `--baseline`, `agentcrash bundle` / `verify`, the ODRL conversion workflow. There is no per-framework adapter package.
 
 Features from the original prototype (scenario runner, `run`/`diagnose`/`replay` commands, model adapter, bundled domain demo) were removed in 0.3.0. See ADR-009 and `CHANGELOG.md`. Generic diagnose and replay stay on the PRD backlog until a user asks.
 
@@ -30,7 +32,7 @@ Features from the original prototype (scenario runner, `run`/`diagnose`/`replay`
 | **Approved** | Explicitly agreed by the project owner | Tech lead or founder |
 | **Superseded** | Replaced by a named successor; kept for history, never edited | Tech lead |
 | **Open Question** | Genuinely undecided; always paired with an owner and a resolve-by milestone | Doc author |
-| **Planned** | Specified in the PRD. Not a requirement of the running code until the owner replies `go` and the change lands | Product lead |
+| **Planned** | Specified in the PRD. Not a requirement of the running code until the change and its test land | Product lead |
 
 Placeholders are never silent: an unknown is an Open Question with an owner. Dates never appear as schedule commitments. Forward gates are the PRD milestones V0-V3. The older M0-M3 scheme (ADR-006) remains the record of how 0.2.0-0.4.0 was gated. It is not the plan for 0.5.0.
 
@@ -43,14 +45,14 @@ Historical (ADR-006), through the 0.4.0 baseline:
 | M0 | Core package | Domain-free SDK, `check`, `serve`, PyPI package. Exit items that are still open are the owner's, not new scope: yank decision for 0.2.0, and whether `develop` is the release branch |
 | M1-M3 as originally written | Adapters, sweeps, generic diagnose | Superseded as a forward plan. See the PRD. Several of those items are cut (Appendix B) |
 
-Forward plan, from the PRD. Do not start until the owner replies `go`.
+Forward plan, from the PRD.
 
-| Milestone | Scope | Exit |
-|---|---|---|
-| V0 | FR-DOC-1..4, FR-INT-1, FR-INT-4 | Docs consistent with 0.4.0 and this positioning; decorator parity test passes |
-| V1 | FR-INT-2, FR-INT-3, FR-INT-5, FR-REF-1, FR-REF-2 | MCP and HTTP paths each produce a verdict; the real-agent integration log is written; then run the validation gate |
-| V2 | FR-FLT-1..3, FR-INV-1..4, FR-CI-1, FR-CI-2 | Every built-in invariant has a claims block; the CI example parses JUnit |
-| V3 | FR-EVD-1..3, FR-EVD-5, then FR-EVD-4 and FR-REF-3 if the gate allows | Bundle verifies offline; a one-byte trace change fails `verify` |
+| Milestone | Scope | Exit | Status |
+|---|---|---|---|
+| V0 | FR-DOC-1..4, FR-INT-1, FR-INT-4 | Docs consistent with 0.4.0 and this positioning; decorator parity test passes | Done, unreleased |
+| V1 | FR-INT-2, FR-INT-3, FR-INT-5, FR-REF-1, FR-REF-2 | MCP and HTTP paths each produce a verdict; the real-agent integration log is written; then run the validation gate | Partly done, unreleased: MCP proxy and checkout workflow. Not the HTTP interceptor or the real-agent run |
+| V2 | FR-FLT-1..3, FR-INV-1..4, FR-CI-1, FR-CI-2 | Every built-in invariant has a claims block; the CI example parses JUnit | Not started |
+| V3 | FR-EVD-1..3, FR-EVD-5, then FR-EVD-4 and FR-REF-3 if the gate allows | Bundle verifies offline; a one-byte trace change fails `verify` | Not started |
 
 Release 0.5.0 after V3. Detail, stop rules and the cut backlog: [`docs/PRD.md`](../PRD.md) sections 6, 7 and Appendix B.
 
@@ -60,16 +62,16 @@ Release 0.5.0 after V3. Detail, stop rules and the cut backlog: [`docs/PRD.md`](
 |---|---|---|---|---|
 | 01 | [Planning and feasibility](01-planning-and-feasibility.md) | Should we build this? Problem, options, MVP, risks, costs | Founder | Baseline shipped; next bet is the PRD |
 | 02 | [PRD and project brief](02-prd-and-project-brief.md) | Who integrates it, what outcomes, what is out of scope? | Product lead | Points at `docs/PRD.md` |
-| 03 | [Requirements and SRS](03-requirements-and-srs.md) | What testable behaviors must hold in the shipped package? | Product lead | 0.4.0. Planned rows are labeled |
-| 04 | [Glossary and domain model](04-glossary-and-domain-model.md) | What do our words mean? | Tech lead | 0.4.0 terms; planned terms marked |
-| 05 | [System design](05-system-design.md) | How do the components fit and flow? | Tech lead | 0.4.0 |
-| 06 | [Data design](06-data-design.md) | What state exists and where does it live? | Backend engineer | 0.4.0 |
-| 07 | [API contracts](07-api-contracts.md) | What are the SDK, CLI and HTTP boundaries? | Backend engineer | 0.4.0 |
-| 08 | [ADR template + ratified ADRs](08-adr-template.md) | What did we decide and why? (ADR-001 to ADR-009) | Tech lead | Historical. The PRD does not edit them |
-| 09 | [Agent context](09-agent-context.md) | What must an agent session load to contribute? | Tech lead | 0.4.0 |
-| 10 | [Testing strategy](10-testing-strategy.md) | How do we prove it works? | Backend engineer | 0.4.0 suite; 0.5.0 tests are planned |
-| 11 | [Security and compliance](11-security-and-compliance.md) | What can go wrong adversarially? | Tech lead | 0.4.0. No compliance claim |
-| 12 | [Non-functional requirements](12-non-functional-requirements.md) | How fast, how reliable, how cheap? | Tech lead | 0.4.0. Overhead numbers live only here |
+| 03 | [Requirements and SRS](03-requirements-and-srs.md) | What testable behaviors must hold in the shipped package? | Product lead | 0.4.0 plus unreleased rows. Planned rows are labeled |
+| 04 | [Glossary and domain model](04-glossary-and-domain-model.md) | What do our words mean? | Tech lead | 0.4.0 and unreleased terms; planned terms marked |
+| 05 | [System design](05-system-design.md) | How do the components fit and flow? | Tech lead | 0.4.0 plus unreleased |
+| 06 | [Data design](06-data-design.md) | What state exists and where does it live? | Backend engineer | 0.4.0 plus unreleased |
+| 07 | [API contracts](07-api-contracts.md) | What are the SDK, CLI and HTTP boundaries? | Backend engineer | 0.4.0 plus unreleased |
+| 08 | [ADR template + ratified ADRs](08-adr-template.md) | What did we decide and why? (ADR-001 to ADR-016) | Tech lead | ADR-001 to ADR-012 are history (ADR-010 to 012 accepted for unreleased work). ADR-013 to 016 are Proposed |
+| 09 | [Agent context](09-agent-context.md) | What must an agent session load to contribute? | Tech lead | 0.4.0 plus unreleased |
+| 10 | [Testing strategy](10-testing-strategy.md) | How do we prove it works? | Backend engineer | Current suite; the remaining 0.5.0 tests are planned |
+| 11 | [Security and compliance](11-security-and-compliance.md) | What can go wrong adversarially? | Tech lead | 0.4.0 plus the MCP proxy. No compliance claim |
+| 12 | [Non-functional requirements](12-non-functional-requirements.md) | How fast, how reliable, how cheap? | Tech lead | 0.4.0 plus unreleased. Overhead numbers live only here |
 | 13 | [Contributing and workflow](13-contributing-and-workflow.md) | How do we work, review, and release? | Tech lead | Current |
 | 14 | [Runbook](14-runbook.md) | How do we install, run, and operate it? | Tech lead | 0.4.0 |
 | 15 | [Roadmap and changelog](15-roadmap-and-changelog.md) | What ships when, and what changed? | Founder | PRD milestones |
@@ -90,7 +92,7 @@ If a doc and the code disagree, the code, `CHANGELOG.md` and ADR-009 win. If a d
 
 Read in this order before writing code, and cite the docs that justify each change:
 
-1. `AGENTS.md`, then this README, then [`docs/PRD.md`](../PRD.md). Do not implement PRD items until the owner replies `go`.
+1. `AGENTS.md`, then this README, then [`docs/PRD.md`](../PRD.md) and the implementation plan.
 2. `04` glossary. Use canonical terms exactly (`boundary`, `occurrence`, `ts_virtual`, idempotency key).
 3. `08` ADRs. Hard constraints: model output never sets a verdict; evidence is JSONL; no wall-clock in deterministic paths; patches follow `policy_patch/v1`; no domain vocabulary in `src/` (ADR-009).
 4. `09` agent context for session bootstrap and command recipes.
@@ -109,7 +111,7 @@ Check    deterministic invariants -> PASS / FAIL (exit 0 / 1). No model in the v
 Propose  opt-in: model suggests a policy_patch/v1; schema gate; human reviews the diff
 ```
 
-The 0.5.0 plan adds two more ways to wrap (MCP proxy, HTTP interceptor) and a bundle a second person can re-check. Those paths do not exist yet.
+The MCP proxy is a second way to wrap, built and unreleased. The 0.5.0 plan also adds an HTTP interceptor and a bundle a second person can re-check. Those two do not exist yet.
 
 ## Anchors (verifiable in code at 0.4.0)
 
@@ -117,13 +119,13 @@ The 0.5.0 plan adds two more ways to wrap (MCP proxy, HTTP interceptor) and a bu
 |---|---|---|
 | Package / import | `agentcrash-core` / `agentcrash` | `pyproject.toml` |
 | Version | 0.4.0 | `pyproject.toml`, `agentcrash.__version__` |
-| Python | 3.11+ (CI 3.11-3.13) | `.github/workflows/ci.yml` |
+| Python | 3.11+ (CI 3.11-3.13 on Ubuntu and Windows) | `.github/workflows/ci.yml` |
 | Dependencies | `pyyaml`, `jsonschema`; extras `server`, `dev` | `pyproject.toml` |
 | Event schema | v1, `prev_hash` chain; optional HMAC `sig` | `src/agentcrash/events.py`, `sdk.py`, `tracer.py` |
 | Policy schemas | `policy/v1`, `policy_patch/v1` | `src/agentcrash/schemas/` |
 | Disable switch | `AGENTCRASH_DISABLED=1` | `sdk.py` |
 | Control-plane store | SQLite WAL by default | `server.get_storage`, `AGENTCRASH_STORAGE` |
-| Perf evidence | Budget at most 10%. Measured about 5.7% on the manual SDK path. The number lives only in doc 12 | `bench/run_overhead.py`, `docs/phase7-evidence/bench.json` |
+| Perf evidence | Budget at most 10%. The measured figure lives only in [doc 12](12-non-functional-requirements.md) | `bench/run_overhead.py` |
 | Tests | Offline pytest suite | `tests/` |
 | Neutral example tools | `payments.charge`, `crm.update`, `kv` store | docs and tests |
 
@@ -155,7 +157,7 @@ Docs change by PR like code: one concern per PR, owner review required, status t
 
 ## FAQ
 
-**Where does a behavior change start?** In the PRD if it is 0.5.0 scope, otherwise in doc 03 (requirement) or doc 08 (ADR), then code, then tests. Code-first behavior changes are sent back. Implementing a **Planned** row before `go` is out of scope.
+**Where does a behavior change start?** In the PRD if it is 0.5.0 scope, otherwise in doc 03 (requirement) or doc 08 (ADR), then code, then tests. Code-first behavior changes are sent back. **Planned** rows are built in the phase order of the implementation plan.
 
 **What if two docs disagree?** File the conflict as a PR against the older doc and let the owner rule. ADRs win over design prose until a superseding ADR says otherwise. Code and `CHANGELOG.md` win on shipped behavior. The PRD wins on future scope.
 

@@ -21,6 +21,12 @@ COMMAND_FLAGS = {
         "--port",
         "--bind",
     ],
+    "mcp-proxy": [
+        "--rules",
+        "--trace-out",
+        "--seed",
+        "--workflow",
+    ],
 }
 
 

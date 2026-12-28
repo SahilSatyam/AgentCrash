@@ -3,6 +3,75 @@
 All notable changes to `agentcrash-core`. Versions follow [SemVer](https://semver.org/);
 while the version is `0.x`, minor releases may break the API.
 
+## Unreleased
+
+Not on PyPI yet. Use a source checkout.
+
+### Added
+
+- `@ac.tool(name, mutating=None, untrusted_output=False)`: records every call of a
+  sync or async tool and simulates its armed fault. Generator functions are
+  refused with `TypeError`.
+- `agentcrash.InjectedTimeout`, a subclass of `TimeoutError`, raised by a decorated
+  tool when a timeout fault fires.
+- Optional `mutating` and `untrusted` fields on tool events. `record_tool` accepts
+  both. No built-in invariant reads `untrusted` yet.
+- Run manifest in `run_start.inputs.agentcrash`: `version`, `source`, `seed`,
+  `faults`, `declared_tools`. New `WorkflowConfig.declared_tools`.
+- `rules/v1` file (YAML or JSON): faults, per-tool `mutating` and key rules,
+  `declared_tools` and `seed`. An unknown fault kind is refused.
+- `agentcrash mcp-proxy`: records a stdio MCP server's tool calls and injects
+  faults, with no change to host code.
+- Checkout reference workflow in `examples/checkout/`: the naive agent fails, the
+  fixed one passes. CI runs both.
+- Windows in the CI matrix, beside Ubuntu.
+
+### Changed
+
+- `duplicate_mutating_effect` skips tool events marked `mutating: false`.
+  Unmarked events count as mutating, as before.
+- `run_start` now carries the run manifest, so its `inputs` is no longer empty.
+  Code that compares events or chain digests across versions will see a difference.
+- The CLI surface gained `mcp-proxy`.
+- `--version` only counts before `--`. Arguments after `--` belong to the server
+  command that `mcp-proxy` launches.
+- Tool events have three statuses: `ok`, `error` and `unknown` (the effect may or
+  may not have committed). `record_tool` accepts all three.
+  - `@ac.tool` records `unknown` for a host timeout, a cancellation, or a
+    connection error other than refused. Connect and pool timeouts stay `error`.
+  - `mcp-proxy` records `unknown` for a call with no response, a client-cancelled
+    call that did not succeed, and a JSON-RPC error that is not a rejection code
+    (-32700, -32600, -32601, -32602).
+- `duplicate_mutating_effect` counts `unknown` like `ok`, and its evidence says
+  `(outcome unknown)`. `verifiers.tool_results` includes `unknown` calls.
+- `fresh_write_only` raises `VerifierError` (exit 3) for a write whose outputs it
+  cannot judge: a non-empty output that is not an object, or no output from a
+  write with an unknown outcome. If any write already fails, the verdict is
+  FAIL.
+- Redaction also masks keys ending in `password`, `passwd`, `token`,
+  `authorization` or `cookie`. It scrubs string dict keys; keys that become equal
+  get `#2`, `#3`. The email pattern is bounded.
+- `error` is redacted on every event, including `run_end`, `step_end` and
+  `record_tool`.
+
+### Fixed
+
+- Dataclass, NamedTuple and `model_dump` values are recorded as dicts.
+- `@ac.tool` records a returned awaitable after it runs, not before.
+- `@ac.tool` records arguments bound by `functools.partial`.
+- With no explicit step open, a tool called inside another tool gets its own step.
+- `@ac.workflow` redacts its result by key name before turning it into text.
+- `mcp-proxy` records batch members, calls without an `id` (status `unknown`) and
+  messages that start with a BOM. It does not inject faults into batch members or
+  calls without an `id`: the call still counts, and its tool event marks an armed
+  fault `applied: false`.
+- `mcp-proxy` parses and redacts JSON held in text blocks. A lone text block
+  holding a JSON object is recorded as the outputs.
+- `fresh_write_only` crashed on a tool event whose outputs were not an object.
+- The OpenTelemetry install hint named the wrong package and an `otel` extra that
+  does not exist.
+- The example agent in `examples/minimal_agent/` never fired its fault.
+
 ## 0.4.0
 
 Production chaos platform: non-blocking async export with backpressure counters,

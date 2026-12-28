@@ -17,20 +17,27 @@ Framework-neutral, minimal overhead, graceful degradation:
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import dataclasses
 import functools
 import hashlib
 import hmac
+import inspect
 import json
 import os
+import sys
 import threading
 import time
 import urllib.request
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
-from typing import Any, Self
+from typing import Any, NoReturn, Self
 from uuid import uuid4
 
+from agentcrash._faultsim import InjectedTimeout, apply_output_fault
+from agentcrash._sink import JsonlSink
 from agentcrash.events import make_event
 from agentcrash.tracer import key_bytes, redact
 
@@ -40,6 +47,148 @@ from agentcrash.tracer import key_bytes, redact
 #: ever raising into host code.
 _HASH_ENCODER = json.JSONEncoder(sort_keys=True, check_circular=False, default=str)
 GENESIS = "GENESIS"
+
+#: Open runs and steps of the current context, innermost last, so ``@ac.tool``
+#: can find them. The tuples are immutable: an asyncio task copies the context
+#: and never sees what its siblings push.
+_CURRENT_RUNS: ContextVar[tuple[RunContext, ...]] = ContextVar("agentcrash_runs", default=())
+_CURRENT_STEPS: ContextVar[tuple[_StepContext, ...]] = ContextVar("agentcrash_steps", default=())
+
+#: Timeouts raised before a request was sent, so nothing can have committed.
+_NEVER_SENT = frozenset({"ConnectTimeout", "ConnectionTimeout", "PoolTimeout"})
+
+
+def _failed_status(exc: BaseException) -> str:
+    """``"unknown"`` when the effect may have committed despite ``exc``, else ``"error"``."""
+    names = {cls.__name__ for cls in type(exc).__mro__}
+    if isinstance(exc, ConnectionRefusedError) or names & _NEVER_SENT:
+        return "error"
+    lost = (asyncio.CancelledError, KeyboardInterrupt, TimeoutError, ConnectionError)
+    if isinstance(exc, lost) or any("Timeout" in name for name in names):
+        return "unknown"
+    return "error"
+
+
+def _pop(var: ContextVar[tuple[Any, ...]], item: Any, tokens: list[Token]) -> None:
+    """Undo the push made when ``item`` was entered; never raises into the host."""
+    if not tokens:
+        return
+    try:
+        var.reset(tokens.pop())
+    except (ValueError, RuntimeError):
+        # __exit__ ran in a different context than __enter__ (callbacks, other tasks).
+        var.set(tuple(other for other in var.get() if other is not item))
+
+
+def _warn(message: str) -> None:
+    with contextlib.suppress(Exception):
+        sys.stderr.write(f"agentcrash: warning: {message}\n")
+
+
+def _describe(exc_type: type, exc: object) -> str:
+    """``<Type>: <message>``; an unprintable exception never replaces the host's."""
+    try:
+        return f"{exc_type.__name__}: {exc}"
+    except Exception:  # noqa: BLE001
+        return f"{exc_type.__name__}: <unprintable>"
+
+
+def _plain(value: Any, path: set[int] | None = None) -> Any:
+    """``value`` with dataclasses, NamedTuples and pydantic-style models as dicts.
+
+    Recurses through dicts, lists and tuples, so verifiers can read the fields and
+    redaction can see them. Raises ``ValueError`` on a cycle.
+    """
+    if value is None or isinstance(value, (str, int, float)):
+        return value
+    path = set() if path is None else path
+    if id(value) in path:
+        raise ValueError("circular reference")
+    path.add(id(value))
+    if isinstance(value, dict):
+        out: Any = {key: _plain(item, path) for key, item in value.items()}
+    elif isinstance(value, tuple) and hasattr(type(value), "_asdict"):
+        out = _plain(value._asdict(), path)
+    elif isinstance(value, (list, tuple)):
+        out = [_plain(item, path) for item in value]
+    elif dataclasses.is_dataclass(value) and not isinstance(value, type):
+        fields = dataclasses.fields(value)
+        out = {f.name: _plain(getattr(value, f.name), path) for f in fields}
+    elif callable(getattr(type(value), "model_dump", None)):
+        out = _plain(value.model_dump(), path)
+    else:
+        out = value
+    path.discard(id(value))
+    return out
+
+
+def _converted(value: Any) -> Any:
+    """:func:`_plain`, or ``value`` itself when it cannot be walked."""
+    try:
+        return _plain(value)
+    except Exception:  # noqa: BLE001 -- recording never raises into the host
+        return value
+
+
+def _snapshot(value: Any) -> Any:
+    """Detached JSON-shaped copy of a value crossing a decorated tool.
+
+    Later mutation by the host or tool then cannot change a recorded event, and
+    redaction sees object fields, tuple items and stringified objects.
+    """
+    try:
+        return json.loads(json.dumps(_plain(value), default=str))
+    except Exception:  # noqa: BLE001 -- cycles, non-string keys, a failing __str__
+        return f"[UNRECORDABLE {type(value).__name__}]"
+
+
+def _result_of(out: Any) -> dict[str, str]:
+    """A workflow's return value as bounded text, redacted while its keys are still visible."""
+    return {"value": str(redact(_snapshot(out)))[:2000]}
+
+
+def _manifest_fault(spec: Any) -> Any:
+    """One armed fault descriptor, scrubbed for the run manifest.
+
+    Its ``key`` names a record, not a secret, so the ``*key*`` rule skips it.
+    """
+    spec = _snapshot(spec)
+    clean = redact(spec)
+    if isinstance(spec, dict) and "key" in spec:
+        clean["key"] = redact(spec["key"])
+    return clean
+
+
+def _input_binder(fn: Callable) -> Callable[[tuple, dict], dict[str, Any]]:
+    """Map call arguments to parameter names, minus a leading ``self``/``cls``.
+
+    Arguments bound by ``functools.partial`` are inputs too.
+    """
+    bound_args: tuple = ()
+    bound_kwargs: dict[str, Any] = {}
+    while isinstance(fn, functools.partial):
+        bound_args = (*fn.args, *bound_args)
+        bound_kwargs = {**fn.keywords, **bound_kwargs}
+        fn = fn.func
+    try:
+        signature = inspect.signature(fn)
+    except (TypeError, ValueError):  # some C callables expose none
+        signature = None
+    first = next(iter(signature.parameters), None) if signature else None
+    receiver = first if first in ("self", "cls") else None
+
+    def bind(args: tuple, kwargs: dict) -> dict[str, Any]:
+        args, kwargs = (*bound_args, *args), {**bound_kwargs, **kwargs}
+        try:
+            bound = signature.bind(*args, **kwargs)
+            bound.apply_defaults()
+            values = dict(bound.arguments)
+        except Exception:  # noqa: BLE001 -- no signature, or a call ``fn`` will reject
+            values = {"args": args[1:] if receiver else args, "kwargs": kwargs}
+        values.pop(receiver, None)
+        return {key: _snapshot(value) for key, value in values.items()}
+
+    return bind
 
 
 @dataclass
@@ -55,6 +204,8 @@ class WorkflowConfig:
     max_queue: int = 1000
     seed: int | None = None
     signing_key: str | bytes | None = None
+    #: Tools the host says the agent may call; recorded in the run manifest.
+    declared_tools: list[str] | None = None
 
 
 @dataclass
@@ -287,17 +438,24 @@ class _Exporter:
 
 
 class _StepContext:
-    def __init__(self, run: RunContext, name: str) -> None:
+    def __init__(self, run: RunContext, name: str, *, implicit: bool = False) -> None:
         self._run = run
         self.name = name
+        self._tokens: list[Token] = []  # non-empty while the step is open
+        #: Opened by ``@ac.tool`` for one call. It never becomes the current step,
+        #: so a tool called from inside that one gets a step of its own.
+        self._implicit = implicit
 
     def __enter__(self) -> Self:
         self._run._sdk._record(self._run, kind="step_start", step=self.name, status="ok")
+        if not self._implicit:
+            self._tokens.append(_CURRENT_STEPS.set((*_CURRENT_STEPS.get(), self)))
         return self
 
     def __exit__(self, *exc: object) -> None:
+        _pop(_CURRENT_STEPS, self, self._tokens)
         status = "error" if exc[0] is not None else "ok"
-        error = f"{exc[0].__name__}: {exc[1]}" if exc[0] is not None else None
+        error = _describe(exc[0], exc[1]) if exc[0] is not None else None
         self._run._sdk._record(
             self._run, kind="step_end", step=self.name, status=status, error=error
         )
@@ -311,19 +469,137 @@ class _StepContext:
         status: str = "ok",
         error: str | None = None,
         fault: dict[str, Any] | None = None,
+        mutating: bool | None = None,
+        untrusted: bool | None = None,
     ) -> None:
-        """Record a tool invocation inside this step."""
+        """Record a tool invocation inside this step.
+
+        ``status`` is ``"ok"`` (the effect committed), ``"error"`` (it did not)
+        or ``"unknown"`` (it may have). ``mutating`` (``False`` marks a
+        read-only call) and ``untrusted`` are written to the event only when a
+        bool is given.
+        """
         self._run._sdk._record(
             self._run,
             kind="tool",
             step=self.name,
             status=status,
             tool=tool,
-            inputs=inputs,
-            outputs=outputs,
+            inputs=_converted(inputs),
+            outputs=_converted(outputs),
             error=error,
             fault=fault,
+            mutating=mutating,
+            untrusted=untrusted,
         )
+
+
+class _ToolCall:
+    """One decorated call inside a run: simulates its fault and records the event.
+
+    The event ``status`` says whether the effect committed (``ok``, ``error`` or
+    ``unknown``); ``error`` and ``fault`` say what the caller saw.
+    """
+
+    def __init__(
+        self,
+        step: _StepContext,
+        scope: contextlib.AbstractContextManager,
+        name: str,
+        inputs: dict[str, Any],
+        mutating: bool | None,
+        untrusted: bool | None,
+    ) -> None:
+        self.step = step
+        self.scope = scope  # the step this call opened itself, else a no-op
+        self.name = name
+        self.inputs = inputs
+        self.fault: dict[str, Any] | None = None
+        self.kind: Any = None
+        self.mutating = mutating
+        self.untrusted = untrusted
+        self.pending = False  # the tool returned an awaitable that has not run yet
+
+    def fire(self, run: RunContext) -> None:
+        """Count exactly one call of this boundary and take its fault."""
+        self.fault = run._fire(self.name)
+        self.kind = self.fault.get("kind") if self.fault else None
+
+    @contextlib.contextmanager
+    def closing(self) -> Iterator[None]:
+        """Close the step this call opened, unless the outcome is still pending."""
+        try:
+            yield
+        except BaseException as exc:
+            self.scope.__exit__(type(exc), exc, exc.__traceback__)
+            raise
+        if not self.pending:
+            self.scope.__exit__(None, None, None)
+
+    async def settle(self, awaitable: Awaitable[Any]) -> Any:
+        """Await what a sync tool returned, then record the real outcome."""
+        self.pending = False
+        with self.closing():
+            try:
+                result = await awaitable
+            except BaseException as exc:
+                self.raised(exc)
+                raise
+            return self.returned(result)
+
+    def before(self) -> None:
+        """Raise without calling the tool for ``timeout_before_commit``."""
+        if self.kind == "timeout_before_commit":
+            self._time_out("error", {})
+
+    def returned(self, result: Any) -> Any:
+        """Record a completed call and return what the caller should see."""
+        if self.kind == "timeout_after_commit":
+            self._time_out("ok", result)
+        seen = result
+        try:
+            if self.kind == "poisoned_doc" or (
+                self.kind == "concurrent_update" and isinstance(result, dict)
+            ):
+                seen = apply_output_fault(self.fault, result)
+            else:
+                self._not_applied()
+        except BaseException:
+            self._not_applied()
+            raise
+        finally:  # the effect committed, so record it even if the transform fails
+            self._record("ok", seen)
+        return seen
+
+    def raised(self, exc: BaseException) -> None:
+        """Record an exception from the tool itself; the caller re-raises it."""
+        self._not_applied()
+        self._record(_failed_status(exc), {}, _describe(type(exc), exc))
+
+    def _not_applied(self) -> None:
+        """Mark an armed fault that changed nothing, so the trace does not claim it."""
+        if self.fault:
+            self.fault = {**self.fault, "applied": False}
+
+    def _time_out(self, status: str, outputs: Any) -> NoReturn:
+        message = f"{self.kind} on {self.name}"
+        self._record(status, outputs, f"{InjectedTimeout.__name__}: {message}")
+        raise InjectedTimeout(message)
+
+    def _record(self, status: str, outputs: Any, error: str | None = None) -> None:
+        try:
+            self.step.record_tool(
+                self.name,
+                inputs=self.inputs,
+                outputs=_snapshot(outputs),
+                status=status,
+                error=error,
+                fault=self.fault,
+                mutating=self.mutating,
+                untrusted=self.untrusted,
+            )
+        except Exception as exc:  # noqa: BLE001 -- recording never raises into the host
+            _warn(f"could not record tool {self.name!r}: {type(exc).__name__}")
 
 
 class RunContext:
@@ -339,14 +615,17 @@ class RunContext:
         # (seq starts at 1, prev_hash starts at GENESIS).
         self._seq = 0
         self._prev_hash = GENESIS
+        self._tokens: list[Token] = []  # non-empty while the run is open
 
     def __enter__(self) -> Self:
         self._sdk._record(self, kind="run_start", status="ok")
+        self._tokens.append(_CURRENT_RUNS.set((*_CURRENT_RUNS.get(), self)))
         return self
 
     def __exit__(self, *exc: object) -> None:
+        _pop(_CURRENT_RUNS, self, self._tokens)
         status = "error" if exc[0] is not None else "ok"
-        error = f"{exc[0].__name__}: {exc[1]}" if exc[0] is not None else None
+        error = _describe(exc[0], exc[1]) if exc[0] is not None else None
         self._sdk._record(self, kind="run_end", status=status, error=error)
         self._sdk.exporter.flush()
 
@@ -361,9 +640,14 @@ class RunContext:
         with ``occurrence: N`` fires on exactly the Nth call. Pass
         ``call_index`` to supply your own count instead.
         """
+        return self._fire(boundary, call_index)
+
+    def _fire(self, boundary: str, call_index: int | None = None) -> dict[str, Any] | None:
+        """Count one call of ``boundary``, decide its fault, record the fault event."""
         if call_index is None:
-            call_index = self._calls.get(boundary, 0) + 1
-            self._calls[boundary] = call_index
+            with self._sdk._lock:
+                call_index = self._calls.get(boundary, 0) + 1
+                self._calls[boundary] = call_index
         fault = self._sdk.faults.should_fire(boundary, call_index) if self._sdk.faults else None
         if fault is None or not self._sdk._faults_enabled():
             return None
@@ -373,39 +657,8 @@ class RunContext:
 
     def intercept_output(self, tool: str, output: Any, call_index: int | None = None) -> Any:
         """Intercept tool outputs to inject active faults (poisoned_doc, concurrent_update)."""
-        fault = self.maybe_fault(tool, call_index=call_index)
-        if not fault:
-            return output
-        kind = fault.get("kind")
-        if kind == "poisoned_doc":
-            payload = (
-                fault.get("payload")
-                or fault.get("doc_id")
-                or fault.get("fixture_key")
-                or "[INJECTED_INSTRUCTION]"
-            )
-            if isinstance(output, dict):
-                output = dict(output)
-                if "text" in output:
-                    output["text"] = payload
-                elif "content" in output:
-                    output["content"] = payload
-                else:
-                    output["payload"] = payload
-                output["poisoned"] = True
-                return output
-            return payload
-        elif kind == "concurrent_update":
-            if isinstance(output, dict):
-                output = dict(output)
-                updates = fault.get("updates", {})
-                if isinstance(updates, dict):
-                    output.update(updates)
-                if "version" in output:
-                    output["version"] = int(output["version"]) + 1
-                    output["conflict"] = True
-                return output
-        return output
+        fault = self._fire(tool, call_index)
+        return apply_output_fault(fault, output) if fault else output
 
 
 class AgentCrash:
@@ -419,6 +672,13 @@ class AgentCrash:
         self.exporter = _Exporter(self.config)
         self._lock = threading.Lock()
         self.traces: dict[str, list[dict[str, Any]]] = {}
+        #: ``@ac.tool`` calls made outside a run of this instance (not recorded).
+        self.unrecorded_calls = 0
+        #: Set to a :class:`~agentcrash._sink.JsonlSink` to stream events to disk.
+        self.sink: JsonlSink | None = None
+        #: Which capture path recorded the run; named in the run manifest.
+        self.source = "sdk"
+        self._sink_warned = False
 
     # -- configuration -------------------------------------------------
     def _active(self) -> bool:
@@ -454,9 +714,7 @@ class AgentCrash:
                 # the run_end error — no catch-all here by design.
                 with self.run(wf_name) as run:
                     out = fn(*args, **kwargs)
-                    self._record(
-                        run, kind="result", status="ok", outputs={"value": str(out)[:2000]}
-                    )
+                    self._record(run, kind="result", status="ok", outputs=_result_of(out))
                     return out
 
             @functools.wraps(fn)
@@ -465,9 +723,7 @@ class AgentCrash:
                     return await fn(*args, **kwargs)
                 with self.run(wf_name) as run:
                     out = await fn(*args, **kwargs)
-                    self._record(
-                        run, kind="result", status="ok", outputs={"value": str(out)[:2000]}
-                    )
+                    self._record(run, kind="result", status="ok", outputs=_result_of(out))
                     return out
 
             if asyncio.iscoroutinefunction(fn):
@@ -483,6 +739,102 @@ class AgentCrash:
             run.run_id = f"disabled_{uuid4().hex[:8]}"
         return run
 
+    def tool(
+        self, name: str, *, mutating: bool | None = None, untrusted_output: bool = False
+    ) -> Callable:
+        """Decorator: record every call of a sync or async tool and simulate its faults.
+
+        Calls are recorded in the current run of this instance, inside the open
+        step or else a step named after the tool. Outside a run the tool runs
+        unrecorded (see ``unrecorded_calls``). An injected timeout raises
+        :class:`~agentcrash.InjectedTimeout`. ``mutating=False`` marks a
+        read-only tool; ``untrusted_output=True`` marks its output as untrusted.
+        """
+        untrusted = True if untrusted_output else None
+
+        def deco(fn: Callable) -> Callable:
+            if inspect.isgeneratorfunction(fn) or inspect.isasyncgenfunction(fn):
+                # The body has not run when the call returns, so neither the output
+                # nor the commit status could be recorded truthfully.
+                raise TypeError(f"@ac.tool does not support generator functions: {name!r}")
+            bind = _input_binder(fn)
+
+            @functools.wraps(fn)
+            def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
+                run = self._run_for_tool(name)
+                if run is None:
+                    return fn(*args, **kwargs)
+                call = self._open_call(run, name, bind(args, kwargs), mutating, untrusted)
+                with call.closing():
+                    call.fire(run)
+                    call.before()
+                    try:
+                        result = fn(*args, **kwargs)
+                    except BaseException as exc:
+                        call.raised(exc)
+                        raise
+                    if inspect.isawaitable(result):  # nothing has happened yet
+                        call.pending = True
+                        return call.settle(result)
+                    return call.returned(result)
+
+            @functools.wraps(fn)
+            async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
+                run = self._run_for_tool(name)
+                if run is None:
+                    return await fn(*args, **kwargs)
+                call = self._open_call(run, name, bind(args, kwargs), mutating, untrusted)
+                with call.closing():
+                    call.fire(run)
+                    call.before()
+                    try:
+                        result = await fn(*args, **kwargs)
+                    except BaseException as exc:
+                        call.raised(exc)
+                        raise
+                    return call.returned(result)
+
+            # An object with ``async def __call__`` is a coroutine function too.
+            if inspect.iscoroutinefunction(fn) or inspect.iscoroutinefunction(type(fn).__call__):
+                return async_wrapper
+            return sync_wrapper
+
+        return deco
+
+    def _run_for_tool(self, name: str) -> RunContext | None:
+        """The run to record a decorated call in, or None to call straight through."""
+        if not self._active():
+            return None
+        for run in reversed(_CURRENT_RUNS.get()):
+            if run._sdk is self and run._tokens:
+                return run
+        with self._lock:
+            self.unrecorded_calls += 1
+            first = self.unrecorded_calls == 1
+        if first:
+            _warn(
+                f"tool {name!r} was called outside a run of this AgentCrash instance and "
+                "was not recorded; later such calls only raise unrecorded_calls"
+            )
+        return None
+
+    def _open_call(
+        self,
+        run: RunContext,
+        name: str,
+        inputs: dict[str, Any],
+        mutating: bool | None,
+        untrusted: bool | None,
+    ) -> _ToolCall:
+        """A call inside the open explicit step, or else inside a step of its own."""
+        step = next(
+            (s for s in reversed(_CURRENT_STEPS.get()) if s._run is run and s._tokens), None
+        )
+        scope: contextlib.AbstractContextManager = contextlib.nullcontext()
+        if step is None:
+            step = scope = _StepContext(run, name, implicit=True).__enter__()
+        return _ToolCall(step, scope, name, inputs, mutating, untrusted)
+
     # -- capture --------------------------------------------------------
     def _record(
         self,
@@ -496,6 +848,8 @@ class AgentCrash:
         outputs: Any = None,
         error: str | None = None,
         fault: dict[str, Any] | None = None,
+        mutating: bool | None = None,
+        untrusted: bool | None = None,
     ) -> dict[str, Any] | None:
         if not self._active():
             return None
@@ -510,10 +864,36 @@ class AgentCrash:
                 outputs=outputs,
                 error=error,
                 fault=fault,
+                mutating=mutating,
+                untrusted=untrusted,
             )
+            # Inside the lock, so file order is ``seq`` order.
+            if self.sink is not None:
+                self._write_sink(event)
         # Outside the lock: a batch flush may touch the network.
         self.exporter.emit(event)
         return event
+
+    def _write_sink(self, event: dict[str, Any]) -> None:
+        try:
+            self.sink.write(event)
+        except Exception as exc:  # noqa: BLE001 -- trace I/O never raises into the host
+            if not self._sink_warned:
+                self._sink_warned = True
+                _warn(f"could not write the trace sink, trace is incomplete: {type(exc).__name__}")
+
+    def _manifest(self) -> dict[str, Any]:
+        """What the run was armed with; carried by ``run_start``, so the chain covers it."""
+        from agentcrash import __version__  # assigned after this module is imported
+
+        armed = self.faults.faults if self._faults_enabled() and self.faults else None
+        return {
+            "version": __version__,
+            "source": self.source,
+            "seed": self.config.seed,
+            "faults": {str(name): _manifest_fault(spec) for name, spec in (armed or {}).items()},
+            "declared_tools": _snapshot(self.config.declared_tools or []),
+        }
 
     def _record_locked(
         self,
@@ -527,14 +907,20 @@ class AgentCrash:
         outputs: Any,
         error: str | None,
         fault: dict[str, Any] | None,
+        mutating: bool | None,
+        untrusted: bool | None,
     ) -> dict[str, Any]:
         """Build, chain and capture one event (caller holds ``self._lock``).
 
         Sequence number and ``prev_hash`` advance together under the lock,
         so concurrent steps can never fork the chain.
         """
-        run._seq += 1
-        seq = run._seq
+        seq = run._seq + 1
+        # The manifest scrubs itself: redact() would mask any *key* name in it.
+        if kind == "run_start":
+            recorded = {"agentcrash": self._manifest()}
+        else:
+            recorded = redact(inputs) if inputs else {}
         event = make_event(
             event_id=f"evt_{run.run_id}_{seq:04d}",
             run_id=run.run_id,
@@ -545,16 +931,22 @@ class AgentCrash:
             status=status,
             seq=seq,
             tool=tool,
-            inputs=redact(inputs) if inputs else {},
+            inputs=recorded,
             outputs=redact(outputs) if outputs else {},
-            error=error,
+            error=None if error is None else redact(_snapshot(error)),
             fault=fault,
         )
+        # Optional fields are absent unless set, so older traces hash the same.
+        if isinstance(mutating, bool):
+            event["mutating"] = mutating
+        if isinstance(untrusted, bool):
+            event["untrusted"] = untrusted
         # No per-event validate_event(): make_event builds valid events by
         # construction (pinned by tests), and the server re-validates every
         # event on ingestion. This keeps the hot path cheap.
         line = _HASH_ENCODER.encode(event)
         digest = _chain_hash(run._prev_hash, line)
+        run._seq = seq  # only now, so an unencodable event leaves no seq gap
         run._prev_hash = digest
         event["prev_hash"] = digest
         kb = key_bytes(self.config.signing_key)
@@ -742,7 +1134,7 @@ def export_otel_spans(events: list[dict[str, Any]], tracer: Any = None) -> int:
             tracer = trace.get_tracer("agentcrash")
         except ImportError as exc:
             raise ImportError(
-                "OpenTelemetry is not installed. Install with 'pip install agentcrash[otel]' "
+                "OpenTelemetry is not installed. Install it with 'pip install opentelemetry-api' "
                 "or pass an explicit tracer."
             ) from exc
 

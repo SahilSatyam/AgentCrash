@@ -1,11 +1,10 @@
-"""AgentCrash — chaos engineering for tool-using AI agents.
+"""AgentCrash gives a deterministic, re-runnable yes or no on what an agent did at its tool
+boundaries when those tools fail, with no model in the verdict.
 
-Framework-neutral core: SDK instrumentation, deterministic fault
-injection, versioned events, generic invariants, recovery policies, and
-the control-plane server. Domain logic lives in the host workflow or a
-plugin package, never in core imports.
+Framework-neutral core. Domain logic lives in the host workflow or a plugin package.
 """
 
+from agentcrash._faultsim import InjectedTimeout
 from agentcrash.evaluate import (
     compare_reports,
     evaluate_trace,
@@ -48,6 +47,7 @@ __all__ = [
     "AgentCrash",
     "DuplicateMutatingEffect",
     "FaultPolicy",
+    "InjectedTimeout",
     "MemoryStorage",
     "PostgresStorage",
     "RequiredStep",

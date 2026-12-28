@@ -41,12 +41,19 @@ class RequiredStep:
 class DuplicateMutatingEffect:
     """No mutating tool effect may commit twice.
 
-    Two successful ``tool`` executions of the same tool with identical
-    inputs count as a duplicate effect, regardless of domain. Traces
-    without repeated successful tool calls pass vacuously.
+    Two ``tool`` executions of the same tool with identical inputs that
+    committed (``status: ok``) or may have (``status: unknown``) count as a
+    duplicate effect, regardless of domain. Events marked ``mutating: false``
+    are read-only and skipped; an unmarked event counts as mutating. Traces
+    without such repeated calls pass vacuously.
     """
 
     id = "duplicate_mutating_effect"
+
+    @staticmethod
+    def _where(event: dict[str, Any]) -> str:
+        mark = " (outcome unknown)" if event.get("status") == "unknown" else ""
+        return f"{event.get('step')}{mark}"
 
     def check(self, trace: list[dict[str, Any]], state: dict[str, Any]) -> Verdict:
         del state
@@ -57,7 +64,9 @@ class DuplicateMutatingEffect:
         for event in trace:
             if not isinstance(event, dict):
                 raise VerifierError("trace contains a non-object event")
-            if event.get("kind") != "tool" or event.get("status") != "ok":
+            if event.get("kind") != "tool" or event.get("status") not in ("ok", "unknown"):
+                continue
+            if event.get("mutating") is False:
                 continue
             tool = event.get("tool")
             if not tool:
@@ -67,7 +76,7 @@ class DuplicateMutatingEffect:
             )
             first = seen.setdefault(key, event)
             if first is not event:
-                dupes.append(f"{tool} at steps {first.get('step')} and {event.get('step')}")
+                dupes.append(f"{tool} at steps {self._where(first)} and {self._where(event)}")
         if not dupes:
             return Verdict(self.id, True, "no duplicate mutating tool effects")
         return Verdict(self.id, False, "duplicate effect(s): " + "; ".join(sorted(set(dupes))))

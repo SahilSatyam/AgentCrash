@@ -1,6 +1,6 @@
 # 11 - Security and compliance notes
 
-**Status:** Aligned to the PRD · **Owner:** Tech lead · **Baseline:** `agentcrash-core` 0.4.0
+**Status:** Aligned to the PRD · **Owner:** Tech lead · **Baseline:** `agentcrash-core` 0.4.0, plus the unreleased MCP proxy (section 5.1)
 **Product direction:** [`docs/PRD.md`](../PRD.md). This note is not a compliance certification, and 0.5.0 will not claim to be one.
 
 > Project-specific security requirements for AgentCrash. Protect keys, keep the blast radius to the host's
@@ -26,7 +26,7 @@ operations are `/v1/admin/prune` and the token allowlist.
 
 | Threat | Impact | Mitigation and detection | Status |
 |---|---|---|---|
-| Secret exfiltration through a trace | A key or token lands in a shareable file | Write-time redaction by key name (`*_token`, `*secret*`, `*key*`); tests assert redaction; `check --scan-pii` scans raw files | Mitigated; name-based, so a secret under an innocuous key name is not caught (host must name keys sensibly) |
+| Secret exfiltration through a trace | A key or token lands in a shareable file | Write-time redaction by key name (`*_token`, `*secret*`, `*key*`, and names ending in `password`, `passwd`, `token`, `authorization` or `cookie`); tests assert redaction; `check --scan-pii` scans raw files | Mitigated; name-based, so a secret under an innocuous key name is not caught (host must name keys sensibly) |
 | PII in traces | Privacy exposure on share | Write-time redaction of email shapes and card-like digit runs; `--scan-pii` gate exits 1 on a hit | Mitigated for those two shapes only; other PII (names, addresses) is not detected |
 | Unauthenticated control-plane access | Read or write of events, pruning | Binds to `127.0.0.1` by default; `AGENTCRASH_API_TOKENS` bearer allowlist returns 401 otherwise | Mitigated; see section 4 for non-loopback use |
 | Trace tampering | Verdict truth silently changed | `prev_hash` detects accidental loss or reordering. Optional HMAC (`signing_key`, `check --signing-key`) detects a casual edit when the reader has the secret. An attacker who can recompute the chain and who holds the key can still forge both | Accepted limit. Not third-party provenance. The PRD does not add Ed25519. CI attestation (FR-EVD-4) is a recipe, not a shipped control |
@@ -36,6 +36,8 @@ operations are `/v1/admin/prune` and the token allowlist.
 | Model-proposed patch steers policy | Attacker-crafted trace influences a patch | Opt-in transport that fails closed; patch must validate against `policy_patch/v1`; human review before applying | Mitigated; patches are proposals, never verdicts |
 | Malicious dependency | Supply-chain compromise | Two runtime deps (`pyyaml`, `jsonschema`); server extras (`fastapi`, `uvicorn`) are optional. OpenTelemetry export adds none | Open: no lockfile-audit job in CI |
 | Malicious plugin passed to `--plugin` | Arbitrary code runs in `check` | `--plugin` imports a dotted module you name; only pass code you trust | Accepted; documented |
+| Untrusted command given to `mcp-proxy` | Arbitrary code runs with your permissions | The proxy launches the command after `--` as given; only configure commands you trust (section 5.1) | Accepted; documented |
+| Secret in a fault descriptor | Lands unredacted in `fault` events | Keep secrets out of fault `payload` and `updates` | Accepted limit |
 | Corrupt or hostile trace file | Crash or false pass | Malformed traces exit 3 and never pass; `verify_chain` names the first bad link | Mitigated |
 
 ## 3. Secrets handling
@@ -85,25 +87,51 @@ the exposed trace or report, and add the lesson to the runbook (doc 14).
   risk to avoid; core cannot prevent it.
 - `ledger.py` is a synthetic store test double and holds no real data.
 
+### 5.1 MCP proxy trust (unreleased)
+
+- The proxy launches the command after `--` with your user permissions and
+  environment. It does not sandbox the server or check what it does. Treat the
+  MCP client's settings file as executable configuration.
+- On Windows, a `.cmd` or `.bat` launcher (for example `npx`) runs through
+  `cmd.exe`, which reads the arguments again. Characters such as `&`, `|`, `<`,
+  `>`, `^` and `%` can be interpreted. Do not pass untrusted text as an
+  argument.
+- A bare program name is looked up in the absolute entries of `PATH` only, never
+  in the working directory. A path that contains a folder is used as given.
+- The server's stderr is inherited, not captured or redacted.
+- Traffic is relayed to the server and client unredacted. Redaction applies to
+  the trace only.
+- The trace records tool arguments and results. Arguments, results and errors are
+  redacted. Fault events and the `fault` field on tool events are not.
+- A text block that holds a JSON object or array is parsed, then redacted by key
+  name in the trace. JSON mixed with other text is scrubbed only for email, card
+  and token shapes.
+- Calls sent in a batch or without an `id` are recorded and redacted like any
+  other.
+
 ## 6. Trace redaction (matches `tracer.py`)
 
 Redaction is applied at write time (`redact()` in `tracer.py`; the SDK calls
-the same function on `inputs` and `outputs`), so raw values never rest on
-disk.
+the same function on `inputs`, `outputs` and the `error` of every event), so
+values that match a rule below never rest on disk in those fields. Fault
+descriptors on events are not redacted.
 
 | Rule | Behavior |
 |---|---|
-| Sensitive key names | A mapping key matching `*_token`, `*secret*` or `*key*` (case-insensitive) has its value replaced with `[REDACTED]` |
+| Sensitive key names | A mapping key matching `*_token`, `*secret*` or `*key*`, or ending in `password`, `passwd`, `token`, `authorization` or `cookie` (case-insensitive), has its value replaced with `[REDACTED]` |
+| Key text | String mapping keys are scrubbed for the shapes below. Keys that become equal get `#2`, `#3` |
 | Exempt key | `idempotency_key` is never redacted, because the duplicate-effect check needs it |
-| Email shapes | Inside any string, replaced with `redacted@example.com` |
+| Email shapes | Inside any string, replaced with `redacted@example.com`. The pattern's length is bounded, so long strings scan in linear time |
+| JWT and cloud tokens | Inside any string, replaced with `[REDACTED]` |
 | Card-like digit runs | 13 to 19 digits, optional single space or hyphen separators, replaced with `4111111111111111` when the digits pass a Luhn check. A run that fails Luhn is left alone |
 | Recursion | Applied through nested dicts and lists |
 | Harness-owned fields | `event_id`, `prev_hash`, `ts_virtual`, `run_id` and similar fields are not redacted, so the chain stays valid |
 | Size cap | `detail` over 64 KB (65,536 bytes) is replaced by a preview with a truncation marker |
 
 Limits to state plainly: redaction is pattern-based. It does not detect
-names, addresses, or secrets stored under innocuous key names. Review sample
-traces before sharing them.
+names, addresses, or secrets stored under innocuous key names. Key-name rules
+do not apply inside a string, so `password=hunter2` in an exception message is
+kept. Review sample traces before sharing them.
 
 `python -m agentcrash check --trace run.jsonl --invariant required_step:charge --scan-pii`
 re-scans the raw trace (and `--state` file) for emails and card-like runs and

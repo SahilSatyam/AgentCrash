@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "rules/v1",
+  "title": "AgentCrash capture rules",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version"],
+  "properties": {
+    "schema_version": {"const": "rules/v1"},
+    "seed": {"type": "integer"},
+    "declared_tools": {"type": "array", "items": {"type": "string"}},
+    "faults": {
+      "type": "object",
+      "propertyNames": {"type": "string"},
+      "additionalProperties": {
+        "type": "object",
+        "required": ["kind"],
+        "propertyNames": {"type": "string"},
+        "properties": {
+          "kind": {"type": "string"},
+          "as": {"enum": ["tool_error", "jsonrpc_error"]},
+          "occurrence": {"anyOf": [{"type": "integer", "minimum": 1}, {"const": "all"}]}
+        }
+      }
+    },
+    "tools": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {"type": "string", "minLength": 1},
+          "match": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["method", "host", "path"],
+            "properties": {
+              "method": {"type": "string", "minLength": 1},
+              "host": {"type": "string", "minLength": 1},
+              "path": {"type": "string", "minLength": 1}
+            }
+          },
+          "key": {
+            "type": "object",
+            "additionalProperties": false,
+            "minProperties": 1,
+            "maxProperties": 1,
+            "properties": {
+              "pointer": {"type": "string", "pattern": "^/([^~]|~[01])*$"},
+              "header": {"type": "string", "minLength": 1}
+            }
+          },
+          "mutating": {"type": "boolean"}
+        }
+      }
+    },
+    "llm_hosts": {"type": "array", "items": {"type": "string"}}
+  }
+}

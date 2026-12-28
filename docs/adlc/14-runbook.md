@@ -1,6 +1,6 @@
 # 14 - Runbook (Demo and Operator Guide)
 
-**Status:** Aligned to the PRD · **Owner:** Tech lead · **Baseline:** `agentcrash-core` 0.4.0
+**Status:** Aligned to the PRD · **Owner:** Tech lead · **Baseline:** `agentcrash-core` 0.4.0, plus `@ac.tool` and `mcp-proxy` (unreleased, run from the source tree)
 **Lens:** One page to prepare, one loop to demo, one table to survive surprises. No day-wise timeline.
 
 ## 1. Service overview
@@ -8,14 +8,15 @@
 | Item | Value |
 |---|---|
 | Product | `agentcrash-core` 0.4.0 (import `agentcrash`). Deterministic proof on the tool path. Chaos injection is the technique, not the headline |
-| CLI | `check` and `serve` only; run as `python -m agentcrash` |
+| CLI | `check`, `serve`, `mcp-proxy`; run as `python -m agentcrash` |
 | Runtime | Python 3.11+, Windows PowerShell, `uv`-managed venv at `.venv` |
 | Model | None needed. The demo loop, `check`, and the test suite are offline |
 | Evidence | Trace file written by the host script (`run.jsonl` in the guide); verdict reports under `reports\` |
 | Control plane | `python -m agentcrash serve` (Lab UI + `/v1` API), loopback only by default. Store is SQLite WAL (`agentcrash.db`) unless `AGENTCRASH_STORAGE=memory` |
 | Demo scenario | Checkout example from `docs/setup.md` section 3: `timeout_after_commit` on `payments.charge`, then a blind retry |
 | Logs | Console output, `reports\*.verdict.json`, the trace file, and `agentcrash.db` if `serve` was used |
-| Not in this demo | MCP proxy, HTTP interceptor, `bundle`, `verify`. Those are PRD work and are not installed |
+| Proxy segment | Optional, section 3.1 |
+| Not built | HTTP interceptor, `bundle`, `verify` |
 | Escalation | Tech lead, then whoever owns the touched module (section 10) |
 
 ## 2. Setup (once per machine; rehearse twice before a demo)
@@ -84,6 +85,26 @@ Check the exit code right after `check` with `$LASTEXITCODE`. Here `python` mean
 Talking points: the final answer looks fine in both runs; the checker grades the path,
 not the answer. A passing verdict comes from deterministic invariants, never from a model.
 
+### 3.1 Proxy demo (optional)
+
+The same failure with no agent code: the proxy sits in front of the checkout MCP server,
+and two piped requests stand in for a naive client. Create `traces\rules.yaml` and
+`traces\naive.requests.jsonl` as shown in `examples/checkout/README.md`, then run from
+the repository root:
+
+```powershell
+Get-Content traces/naive.requests.jsonl | .\.venv\Scripts\python -m agentcrash mcp-proxy `
+  --rules traces/rules.yaml --trace-out traces/mcp-naive.jsonl -- `
+  .\.venv\Scripts\python examples/checkout/mcp_server.py
+.\.venv\Scripts\python -m agentcrash check --trace traces/mcp-naive.jsonl --verify-chain `
+  --invariant duplicate_mutating_effect --invariant required_step:payments.charge
+```
+
+The first reply is the injected timeout and the second reports a new charge, `ch_2`.
+`check` exits 1 with `duplicate_mutating_effect` violated. For the passing run, replace
+the second request with the `payments.status` call from the example README; `check`
+exits 0.
+
 ## 4. Interpret `check` output
 
 | Line or code | Meaning | Action |
@@ -137,9 +158,9 @@ After any rehearsal or demo, keep for each run:
 
 1. The trace file (for example `run.jsonl`) and the matching `reports\run_<id>.verdict.json`.
 2. The exact commands and exit codes, copied from the console.
-3. For perf claims, `.\.venv\Scripts\python bench/run_overhead.py` output compared with
-   `docs/phase7-evidence/bench.json` (about 5.7% overhead, ~114 us per step, trace ~38 KB
-   for 100 steps).
+3. For perf claims, `.\.venv\Scripts\python bench/run_overhead.py` output from an idle machine,
+   compared with the measured figures in [doc 12](12-non-functional-requirements.md). The script
+   writes `bench/results/bench.json` unless you pass `--out`.
 
 Do not commit traces or `reports\`; both are gitignored. Run `--scan-pii` before sharing a
 trace outside the team.
@@ -159,7 +180,11 @@ trace outside the team.
 | Export seems lost | Bounded drop-oldest queue, or dead `endpoint` (best-effort flush, never raises) | Raise `max_queue`; check the `endpoint` URL and that `serve` is running |
 | Port already in use | Another `serve` is running | `python -m agentcrash serve --port <other>` |
 | `pytest` reports failures | Local edit, or a stale checkout | `git status`; `git diff`; rerun on a clean tree |
-| `duplicate_mutating_effect` fails after a fix | Retry still calls the mutating tool without status read or idempotency key | Read status first, or reuse one idempotency key per intent |
+| `duplicate_mutating_effect` fails on calls with different arguments | An argument name containing `key` or `secret`, or ending in `password`, `passwd`, `token`, `authorization` or `cookie`, is masked | Rename the argument, for example to `record_id` |
+| `fresh_write_only cannot judge write(s) at ...` (exit 3) | A write has outputs that are not an object, or its outcome is `unknown` | Return an object from the write, or fix the failure that left the outcome unknown |
+| `agentcrash mcp-proxy: E_CONFIG: ...` (exit 2) | Bad rules file, no command after `--`, server not launchable, or trace not writable | Read the message; use a full path for the server program |
+| Proxy trace has no `run_end` | The client killed the proxy | Nothing to fix for `check`; the lines written so far verify |
+| `duplicate_mutating_effect` fails after a fix | The retry still calls the mutating tool. Reusing one idempotency key does not change the verdict: two calls with identical inputs that committed, or may have (`unknown`), are recorded | Read status first and retry only if the effect is missing |
 
 ## 8. Rollback (a change broke the demo or the suite)
 

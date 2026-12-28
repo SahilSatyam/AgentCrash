@@ -14,6 +14,11 @@ CANDIDATES = [
     "src/agentcrash/tools.py",
     "src/agentcrash/injector.py",
     "src/agentcrash/verifiers.py",
+    "src/agentcrash/invariants.py",
+    "src/agentcrash/_faultsim.py",
+    "src/agentcrash/_sink.py",
+    "src/agentcrash/rules.py",
+    "src/agentcrash/mcp_proxy.py",
 ]
 
 BANNED_MODULES = {"time", "datetime", "random"}

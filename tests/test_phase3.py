@@ -252,8 +252,10 @@ def test_export_otel_spans_missing_dep_raises_import_error(monkeypatch: pytest.M
             else __import__(name, *args, **kwargs)
         ),
     )
-    with pytest.raises(ImportError, match="OpenTelemetry is not installed"):
+    with pytest.raises(ImportError, match="OpenTelemetry is not installed") as excinfo:
         export_otel_spans([{"run_id": "r1", "seq": 1, "kind": "run_start"}], tracer=None)
+    assert "pip install opentelemetry-api" in str(excinfo.value)
+    assert "agentcrash[otel]" not in str(excinfo.value)
 
 
 # -----------------------------------------------------------------------------

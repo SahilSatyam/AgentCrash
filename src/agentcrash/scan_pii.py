@@ -15,7 +15,7 @@ from pathlib import Path
 
 from agentcrash.tracer import REDACTED, REDACTED_CARD, REDACTED_EMAIL, _luhn_checksum
 
-EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]{1,256}@[A-Za-z0-9.-]{1,255}\.[A-Za-z]{2,63}")
 CARD_RE = re.compile(r"\b\d(?:[ \-]?\d){12,18}\b")
 JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
 CLOUD_TOKEN_RE = re.compile(

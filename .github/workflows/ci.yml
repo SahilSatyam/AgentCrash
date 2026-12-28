@@ -6,10 +6,11 @@ on:
 
 jobs:
   gates:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, windows-latest]
         python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
@@ -27,3 +28,25 @@ jobs:
         run: uv run --no-sync pytest -q
       - name: Determinism lint (ACR001)
         run: uv run --no-sync pytest tests/test_acr001.py -q
+      - name: "Reference workflow: checkout"
+        shell: bash
+        run: |
+          failed=0
+          for case in naive:1 fixed:0; do
+            variant="${case%:*}"
+            expected="${case#*:}"
+            echo "--- $variant (expected exit code $expected)"
+            uv run --no-sync python examples/checkout/agent.py \
+              --variant "$variant" --trace-out "traces/checkout-$variant.jsonl"
+            code=0
+            uv run --no-sync python -m agentcrash check \
+              --trace "traces/checkout-$variant.jsonl" --verify-chain \
+              --invariant duplicate_mutating_effect --invariant required_step:charge \
+              --report-out "reports/checkout-$variant.verdict.json" || code=$?
+            echo "$variant: check exit code $code"
+            if [ "$code" -ne "$expected" ]; then
+              echo "unexpected exit code for $variant: got $code, expected $expected"
+              failed=1
+            fi
+          done
+          exit "$failed"

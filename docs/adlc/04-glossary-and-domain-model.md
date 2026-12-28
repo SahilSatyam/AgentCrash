@@ -1,7 +1,7 @@
 # 04 — Glossary and Domain Model
 
 **Status:** Current for `agentcrash-core` 0.4.0, with **Planned** terms for the PRD · **Owner:** Founder (scope sign-off)
-**Product direction:** [`docs/PRD.md`](../PRD.md). Do not implement Planned terms until the owner replies `go`.
+**Product direction:** [`docs/PRD.md`](../PRD.md). Planned terms are not built.
 
 > ADLC lens: one shared vocabulary. Terms below use the names in `src/agentcrash/` unless the row says **Planned**.
 > Positioning sentence, used in every doc: deterministic proof on the tool path, no model in the verdict.
@@ -48,7 +48,7 @@ The core is domain-free (ADR-009), so every example uses neutral tools: `payment
 | 31 | Disabled mode | `AGENTCRASH_DISABLED=1` or `enabled=False`. Every SDK call is a no-op passthrough. | `AgentCrash._active()`. |
 | 32 | Export queue | Bounded in-memory buffer (`max_queue`, default 1000). Drops the oldest event when full and counts drops. Batches of 50 flush to `{endpoint}/v1/events`; failures are counted and never raised. | `sdk._Exporter`, `exporter.dropped`, `exporter.failed`. |
 | 33 | At-least-once delivery | The SDK may send an event more than once; the server stores each `event_id` once. | `ingest_events` returns `accepted` / `duplicate` / `invalid`. |
-| 34 | Redaction | Write-time masking. Keys matching `*_token`, `*secret*`, `*key*` (except `idempotency_key`) become `[REDACTED]`; emails become `redacted@example.com`; card-like runs that pass Luhn become `4111111111111111`; JWT-shaped strings and cloud tokens become `[REDACTED]`. Harness-owned fields are never redacted. | `tracer.redact`. |
+| 34 | Redaction | Write-time masking. The values of keys matching `*_token`, `*secret*`, `*key*` (except `idempotency_key`), or ending in `password`, `passwd`, `token`, `authorization` or `cookie`, become `[REDACTED]`; emails become `redacted@example.com`; card-like runs that pass Luhn become `4111111111111111`; JWT-shaped strings and cloud tokens become `[REDACTED]`. Harness-owned fields are never redacted. | `tracer.redact`. |
 | 35 | PII scan | Offline check that finds raw emails and card-like runs in a trace or state file. Redaction placeholders are exempt. Enabled by `check --scan-pii`; a hit exits 1. | `scan_pii.scan_files`. |
 | 36 | Invariant | A deterministic predicate over `(trace, state)` identified by a string id. Fails closed: bad input is an error, never a pass. | `duplicate_mutating_effect`, `required_step:<name>`, `fresh_write_only`, `no_lost_update`. |
 | 37 | Verifier | An object with `id` and `check(trace, state) -> Verdict`. Pure: no network, clock or model. Registered with `register_verifier`; hosts add their own through `check --plugin`. | `_registry.Verifier`, `RequiredStep`, `DuplicateMutatingEffect`, `FreshWriteOnly`, `NoLostUpdate`. |
@@ -72,7 +72,17 @@ The core is domain-free (ADR-009), so every example uses neutral tools: `payment
 | 55 | Claims block | **Planned** (FR-INV-4). Two sentences on every built-in invariant: "Proves" and "Does not prove". | Not in the registry yet. |
 | 56 | Bundle | **Planned** (FR-EVD-1, FR-EVD-2). One archive `agentcrash bundle` writes and `agentcrash verify` re-checks. Test evidence, not a certification. | Not a CLI command yet. |
 | 57 | Declared but never exercised | **Planned** (FR-EVD-2, FR-EVD-5). Tools named in rules or invariants that have zero recorded calls. The tool cannot see a tool that was never wrapped and never declared. | Not emitted yet. |
-| 58 | `@ac.tool` | **Planned** (FR-INT-1). Decorator that records the call, honors `maybe_fault`, and applies `intercept_output`. | Not in `sdk.py` yet. |
+| 58 | `@ac.tool` | Decorator that records every call of a sync or async tool and simulates its armed fault (FR-INT-1). Newer than the 0.4.0 release, as are terms 59 to 67. | `AgentCrash.tool` in `sdk.py`. |
+| 59 | `InjectedTimeout` | The exception a decorated tool raises for `timeout_after_commit` and `timeout_before_commit`. A subclass of `TimeoutError`. | `agentcrash.InjectedTimeout`. |
+| 60 | `mutating` | Optional boolean on tool events. `false` marks a read-only call, which `duplicate_mutating_effect` skips. Absent means mutating. | `@ac.tool(..., mutating=False)`, `record_tool(..., mutating=False)`, `mutating: false` in a rules file. |
+| 61 | `untrusted` | Optional boolean on tool events that marks the output as untrusted. No built-in invariant reads it yet. | `@ac.tool(..., untrusted_output=True)`, `record_tool(..., untrusted=True)`. |
+| 62 | Run manifest | What a run was armed with, stored in `run_start.inputs.agentcrash`: `version`, `source`, `seed`, `faults`, `declared_tools`. | `WorkflowConfig.declared_tools`. |
+| 63 | Rules file | A `rules/v1` YAML or JSON file read by the MCP proxy: faults, tool rules, declared tools and seed. Distinct from a Policy (term 40) and a `FaultPolicy` (term 29). | `rules.load_rules`, `schemas/rules.json`. |
+| 64 | MCP proxy | A process between an MCP client and a stdio MCP server. It records `tools/call` and injects faults. One proxy process is one run. | `agentcrash mcp-proxy`, `mcp_proxy.run_proxy`. |
+| 65 | `tools/call` | The MCP request that invokes a tool. It and its response are the only messages the proxy records or rewrites. | `params.name` is the boundary. |
+| 66 | `input_required` | A `resultType` on a `tools/call` result: the client must answer and call again. The proxy forwards it and records no tool event, unless the client had cancelled the call (then `unknown`). | Term 65. |
+| 67 | Unrecorded call | A decorated call made outside a run of its `AgentCrash` instance. The tool runs and nothing is recorded. | `ac.unrecorded_calls`. |
+| 68 | Tool status | Whether a tool's effect committed: `ok` (it did), `error` (it did not) or `unknown` (it may or may not have). `error` and `fault` on the event say what the caller saw. | `status` on `kind="tool"` events. |
 
 ## 2. Synonyms and ambiguous terms (do-not-use list)
 
@@ -80,6 +90,7 @@ The core is domain-free (ADR-009), so every example uses neutral tools: `payment
 |---|---|---|
 | "Test" (bare) | Run, invariant, or verdict | "Test" blurs the execution, the check and the verdict. |
 | "Policy" (bare) | Policy (`policy/v1`) or Fault policy (`FaultPolicy`) or Policy patch | Three different objects share the word. |
+| "Rules" (bare) | Rules file (`rules/v1`) or policy rules (`rules[]` in `policy/v1`) | One arms the proxy, the other describes recovery. |
 | "Retry" (bare) | Blind retry vs retry with an idempotency key | The distinction is what the duplicate-effect invariant measures. |
 | "Key" (bare) | Idempotency key vs API key | Opposite handling: one is kept in traces, the other is redacted. |
 | "Scenario" for new work | Workflow, fault, invariant | `scenario.yaml` runners were removed in 0.3.0. `TraceWriter` still has a `scenario` envelope field; treat it as a label. |
@@ -96,8 +107,9 @@ The core is domain-free (ADR-009), so every example uses neutral tools: `payment
 | Entity | Meaning | Key attributes | Relationships |
 |---|---|---|---|
 | WorkflowConfig | SDK settings | `project`, `environment`, `fault_injection`, `enabled`, `endpoint`, `api_key`, `max_queue`, `seed`, `signing_key` | Owned by one `AgentCrash` |
-| AgentCrash | SDK instance | `faults`, `exporter`, `traces`, `_seq`, `_prev_hash` | Creates many Runs; one hash chain per instance |
-| Run (`RunContext`) | One workflow execution | `run_id`, `name`, `faults_fired` | Belongs to one AgentCrash; has many Steps and Events |
+| AgentCrash | SDK instance | `faults`, `exporter`, `traces`, `unrecorded_calls`, `sink`, `source` | Creates many Runs |
+| Run (`RunContext`) | One workflow execution | `run_id`, `name`, `faults_fired` | Belongs to one AgentCrash; has many Steps and Events; has its own hash chain and one Run manifest |
+| Rules file | `rules/v1` document | `seed`, `declared_tools`, `faults`, `tools[]` | Read by the MCP proxy at startup |
 | Step | Named phase in a run | `name` | Emits `step_start`, `tool`, `step_end` events |
 | Event | SDK v1 record | `event_id`, `seq`, `kind`, `status`, `tool`, `inputs`, `outputs`, `error`, `fault`, `prev_hash` | Belongs to one Run; ingested once per `event_id` |
 | Fault | Injected misbehavior | `kind`, `occurrence`, `tool`, `op`, `at_step`, params | Chosen by FaultPolicy or FaultSchedule; recorded as a `fault` event |
@@ -161,7 +173,7 @@ retries blindly and records a second `payments.charge` Tool call with the same i
 
 The SDK hash-chains each Event and redacts any `api_key` input. The host writes the Trace to
 `run.jsonl` and runs `agentcrash check --trace run.jsonl --invariant duplicate_mutating_effect
---invariant required_step:charge`. `required_step:charge` yields a PASS Verdict (the Step ran).
+--invariant required_step:charge`. `required_step:charge` yields a PASS Verdict (an event carries the step name, which shows an attempt, not success).
 `duplicate_mutating_effect` yields a FAIL Verdict with evidence naming both steps. The Report
 verdict is FAIL and the exit code is 1. The host posts the Events to `/v1/events` (deduped on
 `event_id`) and the Report to `/v1/evaluations`; the Lab shows the run under the Project.
@@ -179,3 +191,4 @@ The core has no replay command. That stays cut until a user asks.
 | M0 draft | 36 terms for the scenario-runner prototype | Group B |
 | 0.3.0 rewrite | 54 terms renamed to match code; removed-feature terms dropped (ADR-009); domain model rebuilt around SDK, events, verifiers, policy and control plane | Docs rewrite |
 | PRD alignment | Baseline called 0.4.0. HMAC, SQLite WAL, `poisoned_doc` effect, and Planned terms (claims block, bundle, `@ac.tool`) added. R1–R7 marked historical | Docs alignment to `docs/PRD.md` |
+| Unreleased | Terms 59 to 68 added for the decorator, event fields, run manifest, rules file, MCP proxy and tool status | Docs |

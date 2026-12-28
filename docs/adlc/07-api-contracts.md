@@ -1,17 +1,17 @@
 # 07 -- API and CLI contracts (AgentCrash)
 
-**Status:** Aligned to the PRD -- **Owner:** Tech lead -- **Describes:** `agentcrash-core` 0.4.0
-**Product direction:** [`docs/PRD.md`](../PRD.md). Commands named there (`bundle`, `verify`, JUnit, `--baseline`, `@ac.tool`) are **Planned** and are not flags in this file.
+**Status:** Aligned to the PRD -- **Owner:** Tech lead -- **Describes:** `agentcrash-core` 0.4.0, plus `@ac.tool` and `mcp-proxy` (unreleased)
+**Product direction:** [`docs/PRD.md`](../PRD.md). Commands named there (`intercept`, `bundle`, `verify`, JUnit, `--baseline`) are **Planned** and are not flags in this file.
 Flags below come from `src/agentcrash/cli.py`. `--version` prints `agentcrash 0.4.0`.
 
 ## 1. Surfaces
 
 | Surface | Stability | Notes |
 |---|---|---|
-| CLI: `check`, `serve`, `--version` | v1 | Only these commands exist. |
+| CLI: `check`, `serve`, `mcp-proxy`, `--version` | v1 | Only these commands exist. `mcp-proxy` is unreleased. |
 | Python API (`agentcrash`, submodules) | v1, pre-1.0 package | Names re-exported in `agentcrash.__all__` are the supported set. |
 | HTTP `/v1` control plane | v1 | Versioned by path prefix. |
-| File formats | See doc 06 | Event schema 1, `policy/v1`, `policy_patch/v1`, `env_state/v1`, verdict `api_version: "v1"`. |
+| File formats | See doc 06 | Event schema 1, `policy/v1`, `policy_patch/v1`, `rules/v1`, `env_state/v1`, verdict `api_version: "v1"`. |
 
 Removed in 0.3.0 (ADR-009): the `run`, `diagnose` and `replay` commands and their flags (`--scenario`, `--model`, `--seed` on those commands, `--agent`, `--policy`). Diagnose and replay stay cut (PRD Appendix B). `check` itself now has a `--seed` flag, and it applies only to `--fuzz`.
 
@@ -19,7 +19,7 @@ Environment variables read by the core:
 
 | Variable | Used by | Meaning |
 |---|---|---|
-| `AGENTCRASH_DISABLED` | SDK | `1` makes every SDK API a no-op passthrough. |
+| `AGENTCRASH_DISABLED` | SDK, `mcp-proxy` | `1` makes every SDK API a no-op passthrough. The proxy then only relays: it reads no rules and writes no trace. |
 | `AGENTCRASH_API_TOKENS` | server | Comma-separated bearer tokens. Empty means loopback mode with no auth. |
 | `AGENTCRASH_LLM_BASE_URL`, `AGENTCRASH_LLM_API_KEY` | `fetch_live_patch` | OpenAI-compatible endpoint and token. `policy.py` also reads legacy fallback names. |
 | `AGENTCRASH_STORAGE` | server | `sqlite` (default) or `memory`. `postgres` / `postgresql` selects Postgres. |
@@ -31,10 +31,10 @@ Environment variables read by the core:
 Invoke as `python -m agentcrash <command>` (identical to the console script `agentcrash`; prefer `python -m` on Windows when Smart App Control blocks the script).
 
 ```
-usage: agentcrash [--version] {check, serve} ...
+usage: agentcrash [--version] {check, serve, mcp-proxy} ...
 ```
 
-- `--version` anywhere in the arguments prints `agentcrash 0.4.0` and exits 0.
+- `--version` anywhere before `--` prints `agentcrash 0.4.0` and exits 0. After `--` it belongs to the server command of `mcp-proxy`.
 - No arguments prints usage and exits 2. `-h` or `--help` prints usage and exits 0.
 - Unknown command prints `agentcrash: unknown command '<x>'` to stderr and exits 2.
 
@@ -70,9 +70,9 @@ Built-in invariant ids, registered automatically:
 
 | Id | Reads | Passes when |
 |---|---|---|
-| `duplicate_mutating_effect` | SDK events (`kind == "tool"`, `status == "ok"`) | No tool succeeds twice with identical `inputs`. |
-| `required_step:<name>` | any event `step` | At least one event has `step == <name>`. |
-| `fresh_write_only`, `fresh_write_only:<tool>[,<tool>]` | SDK events (`kind == "tool"`: `inputs.op`, `inputs.expected_version`, `outputs.version_conflict` or `outputs.conflict`) or `TraceWriter` envelopes (`args.op`, `detail.data`) | Every successful write (`op` is `write` or absent) to the named tools (default `key_value_store`) sent an `expected_version` and got no conflict. With no matching write it passes and says `nothing to judge (vacuous)`. |
+| `duplicate_mutating_effect` | SDK events (`kind == "tool"`, `status` `ok` or `unknown`, `mutating` not `false`) | No tool has two such calls with identical `inputs`. Evidence marks `(outcome unknown)`. |
+| `required_step:<name>` | any event `step` | At least one event has `step == <name>`. An attempt is enough, so it does not prove that a tool ran or succeeded. |
+| `fresh_write_only`, `fresh_write_only:<tool>[,<tool>]` | SDK events (`kind == "tool"`: `inputs.op`, `inputs.expected_version`, `outputs.version_conflict` or `outputs.conflict`) or `TraceWriter` envelopes (`args.op`, `detail.data`) | Every write (`op` is `write` or absent; SDK `status` `ok` or `unknown`) to the named tools (default `key_value_store`) sent an `expected_version` and got no conflict. If none fails but one has outputs that cannot be read (non-empty and not an object, or empty with `status: unknown`), it exits 3. With no matching write it passes and says `nothing to judge (vacuous)`. |
 | `no_lost_update` | SDK `fault` events (`kind: concurrent_update`, `key`, `updates`) or envelope `injector_event`, plus `state.record_versions` | Every rival value survives in the final state. Vacuous pass with no rival writer; a rival writer with no `record_versions` in `--state` exits 3. |
 
 A plugin imported with `--plugin` may override any built-in id.
@@ -123,9 +123,68 @@ usage: agentcrash serve [-h] [--port PORT] [--bind BIND]
 
 Prints `AgentCrash control plane on http://<bind>:<port>/ (Lab + /v1 API)` and serves until Ctrl-C. Exit 0 on Ctrl-C. Argparse errors (for example a non-integer port) exit 2.
 
+### 2.3 `agentcrash mcp-proxy` (unreleased)
+
+Relay a stdio MCP server, record its tool calls and inject faults. The MCP client is configured to launch this command in place of the server.
+
+```
+usage: agentcrash mcp-proxy [--rules R] --trace-out T [--seed N] [--workflow W] -- <server command...>
+```
+
+| Argument | Required | Default | Meaning |
+|---|---|---|---|
+| `--rules R` | no | none | `rules/v1` file, YAML or JSON (doc 06 section 3.2). Without it the proxy only records. |
+| `--trace-out T` | yes | none | JSONL trace to write. An existing file is overwritten. Parent directories are created. A relative path is relative to the directory the client starts the proxy in. |
+| `--seed N` | no | rules `seed` | Seed recorded in the run manifest. |
+| `--workflow W` | no | `mcp-proxy` | Workflow name in the trace. |
+| `-- <server command...>` | yes | none | The server program and its arguments. A bare program name is looked up in the absolute entries of `PATH` (with `PATHEXT` on Windows), never in the working directory. |
+
+stdout carries protocol messages only. Diagnostics go to stderr, and so does the server's stderr.
+
+What a `tools/call` gets, by fault kind:
+
+| Fault | Forwarded to the server | Client receives | Recorded |
+|---|---|---|---|
+| none | yes | the server's reply | `ok`; `error` for `isError` or a rejection code (-32700, -32600, -32601, -32602); `unknown` for any other JSON-RPC error |
+| `timeout_after_commit` | yes | a synthesized timeout | the real result, with `status` from the server and `error` `InjectedTimeout: ...` |
+| `timeout_before_commit` | no | a synthesized timeout | `status: error`, empty `outputs` |
+| `poisoned_doc` | yes | the payload in the first text block (appended if there is none), and in `structuredContent` when present | the altered result, marked `poisoned` |
+| `concurrent_update` | yes | `updates` merged into `structuredContent` and into any text block that is its JSON copy | the altered result; `applied: false` on the fault when there is no object to merge into |
+
+The synthesized timeout is a tool result by default:
+
+```json
+{"jsonrpc": "2.0", "id": 1, "result": {"resultType": "complete", "content": [{"type": "text", "text": "agentcrash: injected timeout on payments.charge"}], "isError": true}}
+```
+
+With `as: jsonrpc_error` on the fault it is `{"jsonrpc": "2.0", "id": 1, "error": {"code": -32001, "message": "agentcrash: injected timeout on payments.charge"}}`.
+
+A result with `resultType: input_required` is forwarded and not recorded. Only `timeout_before_commit` affects such a call. If the client had cancelled it, it is recorded as `unknown`.
+
+What else is recorded:
+
+- A request that never gets a response is `unknown`.
+- A call the client cancelled (`notifications/cancelled`) is `ok` if a successful result still arrives, else `unknown`.
+- A `tools/call` without an `id` is recorded at once as `unknown` and forwarded.
+- Each `tools/call` member of a batch is counted and recorded. The batch is relayed unchanged.
+- No fault is injected into a batch member, a call without an `id`, or a call whose response arrives in a batch. The call still counts toward `occurrence`, the `fault` event is still written, and the tool event marks the fault `applied: false`.
+- A message that starts with a UTF-8 BOM is read like any other.
+- A text block holding a JSON object or array is recorded parsed and redacted. With no `structuredContent`, a lone block holding a JSON object becomes the `outputs`. What the client receives is not changed by this.
+
+#### Exit codes
+
+| Code | Condition |
+|---|---|
+| server's status | The relay ran. A server killed by signal N on POSIX gives `128 + N`. |
+| 2 | `E_CONFIG`: no server command, unrecognized arguments before `--`, an argparse error, invalid or unreadable rules, the server cannot be launched, or the trace cannot be written. |
+
+A server that itself exits 2 gives the same code. The stderr line `agentcrash mcp-proxy: E_CONFIG: ...` marks a proxy error.
+
+When the client closes stdin, the proxy closes the server's stdin and waits. It terminates a server that stays silent for 10 s. If the client kills the proxy, the trace has no `run_end`.
+
 ## 3. Python API
 
-All signatures below are the 0.4.0 public surface unless a line says otherwise. Names marked (top) are importable from `agentcrash`. `signing_key` on `WorkflowConfig` and `to_otel_spans` / `export_otel_spans` are part of that surface. `@ac.tool` is not.
+All signatures below are the 0.4.0 public surface unless a line says otherwise. Names marked (top) are importable from `agentcrash`. `signing_key` on `WorkflowConfig` and `to_otel_spans` / `export_otel_spans` are part of that surface. `@ac.tool` (`AgentCrash.tool`), `InjectedTimeout`, `declared_tools`, `unrecorded_calls`, the `mutating` and `untrusted` arguments and `agentcrash.rules` are newer than 0.4.0 and not yet released.
 
 ### 3.1 SDK (`agentcrash.sdk`)
 
@@ -141,14 +200,20 @@ class WorkflowConfig:                       # (top)
     max_queue: int = 1000                   # <= 0 means unbounded
     seed: int | None = None
     signing_key: str | bytes | None = None  # HMAC-SHA256; writes event["sig"]
+    declared_tools: list[str] | None = None # recorded in the run manifest; unreleased
+
+class InjectedTimeout(TimeoutError): ...    # (top) unreleased
 
 class AgentCrash:                           # (top)
     def __init__(self, config: WorkflowConfig | None = None, **kwargs) -> None
     def run(self, name: str) -> RunContext
     def workflow(self, name: str | None = None) -> Callable   # decorator, sync and async
+    def tool(self, name: str, *, mutating: bool | None = None,
+             untrusted_output: bool = False) -> Callable      # decorator, sync and async; unreleased
     def configure_faults(self, faults: dict[str, dict[str, Any]]) -> None
     def trace(self, run_id: str) -> list[dict[str, Any]]
     exporter: _Exporter    # .flush(), .drain(), counters .sent .failed .dropped
+    unrecorded_calls: int  # @ac.tool calls made outside a run of this instance; unreleased
 
 class RunContext:                           # (top)
     run_id: str
@@ -160,8 +225,11 @@ class RunContext:                           # (top)
 
 class _StepContext:                         # returned by RunContext.step
     def record_tool(self, tool: str, *, inputs=None, outputs=None,
-                    status: str = "ok", error: str | None = None,
-                    fault: dict | None = None) -> None
+                    status: str = "ok",                 # "ok" | "error" | "unknown"
+                    error: str | None = None,
+                    fault: dict | None = None,
+                    mutating: bool | None = None,       # unreleased
+                    untrusted: bool | None = None) -> None  # unreleased
 
 @dataclass
 class FaultPolicy:                          # (top)
@@ -173,10 +241,17 @@ class FaultPolicy:                          # (top)
 Contract:
 
 - No SDK call raises into host code for export or recording problems. Exceptions raised by the host inside a `run` or `step` propagate unchanged and are recorded as `status="error"`.
-- `AGENTCRASH_DISABLED=1` or `enabled=False`: `@workflow` calls the function directly, and `_record` returns `None`.
+- The one exception raised on purpose is `InjectedTimeout`, by an `@ac.tool` call under `timeout_after_commit` (the function ran; event `status: ok`) or `timeout_before_commit` (the function did not run; `status: error`).
+- `@ac.tool` records in the innermost open run of its own instance, inside the open step or else a step named after the tool. With no run, it calls the function, records nothing, counts the call in `unrecorded_calls` and warns once on stderr. Plain threads and `run_in_executor` do not inherit the run; asyncio tasks do. With no explicit step open, a tool called inside another tool gets its own step.
+- `@ac.tool` applies `poisoned_doc` and `concurrent_update` to a copy of the return value. An exception from the function is recorded and re-raised unchanged. Its event is `unknown` for a timeout, cancellation or connection error other than refused, and `error` otherwise, including connect and pool timeouts (doc 06 section 5.1).
+- A sync tool that returns an awaitable is recorded after the caller awaits it. One never awaited leaves no tool event.
+- Arguments bound by `functools.partial` are recorded. Dataclass, NamedTuple and `model_dump` values are recorded as dicts; the caller gets the original object.
+- `error` is redacted on every event.
+- Decorating a generator or async generator function raises `TypeError`.
+- `AGENTCRASH_DISABLED=1` or `enabled=False`: `@workflow` and `@tool` call the function directly, and `_record` returns `None`.
 - Faults fire only with `fault_injection=True`. `maybe_fault` returns the descriptor dict or `None`. The host decides how to simulate it.
 - Each `maybe_fault(boundary)` call counts as one call of that boundary in the run, so `occurrence: N` fires on exactly the Nth call. Counting restarts per run. Pass `call_index` to supply your own count.
-- `@workflow` records a `result` event with `{"value": str(out)[:2000]}`.
+- `@workflow` records a `result` event with `{"value": "<text>"}`: the return value converted to JSON shape, redacted, then cut to 2000 characters.
 - Delivery: batches of 50, or at run end, to `<endpoint>/v1/events` with a 2 s timeout.
 
 ### 3.2 Events (`agentcrash.events`)
@@ -271,8 +346,10 @@ class RequiredStep:               # (top)  id = "required_step:<step>"
     def __init__(self, step: str) -> None
 class DuplicateMutatingEffect: ...   # (top)  id = "duplicate_mutating_effect"
 class FreshWriteOnly:             # agentcrash.verifiers  id = "fresh_write_only"
-    def __init__(self, tools: tuple[str, ...] | list[str] | None = None) -> None
+    def __init__(self, tools: tuple[str, ...] | list[str] | None = None, *,
+                 id: str | None = None) -> None
 class NoLostUpdate: ...           # agentcrash.verifiers  id = "no_lost_update"
+def tool_results(trace) -> list[dict]   # agentcrash.verifiers; SDK calls with status ok or unknown
 
 def run_verifiers(trace, state, invariants: list[str | dict]) -> dict   # {"verdict", "results"}
 def load_trace_events(path: str) -> list[dict]       # TraceCorruptError on problems
@@ -297,6 +374,13 @@ def fetch_live_patch(*, trace_summary: str, verdict_summary: str, base_policy: d
 ```
 
 `fetch_live_patch` returns `None` when `AGENTCRASH_LLM_BASE_URL` (or its legacy fallback) is unset or on transport failure. It raises `PolicyRejectedError` when the model answers with something that is not a valid `policy_patch/v1`. The model name is a caller argument. `policy.DEFAULT_MODEL` exists as a constant for hosts that want a default.
+
+Rules files (`agentcrash.rules`, unreleased):
+
+```python
+class RulesError(ValueError)                          # missing or invalid rules; exit 2
+def load_rules(path: str | os.PathLike) -> dict       # rules/v1, YAML or JSON
+```
 
 ### 3.8 Ledger (`agentcrash.ledger`)
 
@@ -379,7 +463,7 @@ Both servers use that same `get_storage()` backend. The default SQLite file surv
 
 - HTTP routes are versioned by the `/v1` prefix. A breaking change adds `/v2`.
 - The event `schema_version` is `1`. The server rejects other values as `invalid`.
-- Exit codes 0 to 3 are stable for `check`. New failure classes must reuse a code or add a new one and be recorded in CHANGELOG.
+- Exit codes 0 to 3 are stable for `check`. New failure classes must reuse a code or add a new one and be recorded in CHANGELOG. `mcp-proxy` passes the server's status through and uses 2 for its own config errors.
 - The verdict `api_version` is `"v1"`. Adding keys is non-breaking. Removing or renaming keys needs `v2`.
 - Python API changes are recorded in CHANGELOG.
 

@@ -1,7 +1,7 @@
 # 13 - Contributing and ADLC Workflow
 
 **Status:** Aligned to the PRD · **Owner:** Tech lead · **Baseline:** `agentcrash-core` 0.4.0
-**Forward work:** [`docs/PRD.md`](../PRD.md) milestones V0–V3, and only after the owner replies `go`.
+**Forward work:** [`docs/PRD.md`](../PRD.md) milestones V0–V3. The owner replied `go` on the [implementation plan](../plans/0.5.0-core-implementation-plan.md).
 **Lens:** ADLC for a startup project. No corporate bureaucracy, no day-wise timelines.
 
 ## 1. Principles
@@ -94,8 +94,8 @@ A task is done only when all of these hold:
 - [ ] Docs updated: README, `docs/setup.md`, or the ADLC doc touched if behavior,
       contracts, flags, or ops changed; `CHANGELOG.md` updated for user-visible change.
 - [ ] Security and failure cases considered (section 5).
-- [ ] Perf-sensitive change (`sdk.py`, `tracer.py`, `events.py`): `bench/run_overhead.py`
-      re-run and compared with `docs/phase7-evidence/bench.json`.
+- [ ] Perf-sensitive change (`sdk.py`, `tracer.py`, `events.py`): `bench/run_overhead.py --out <temp file>`
+      re-run on an idle machine and compared with `bench/results/bench.json`.
 - [ ] Human review completed for any agent-generated code.
 
 Gates (these are the CI steps in `.github/workflows/ci.yml`):

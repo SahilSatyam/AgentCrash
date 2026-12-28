@@ -1,26 +1,26 @@
 # 15 - Roadmap and Changelog (AgentCrash)
 
 **Status:** Aligned to the PRD | **Owner:** Founder / technical lead
-**Baseline:** `agentcrash-core` 0.4.0. **Forward plan:** [`docs/PRD.md`](../PRD.md) sections 6 and 7 and Appendix B.
-**Gating rule:** no calendar dates. 0.5.0 work does not start until the owner replies `go`. A milestone exits only when its exit criteria are evidenced.
+**Baseline:** `agentcrash-core` 0.4.0. V0 is done and V1 is partly done in the source tree, neither released. **Forward plan:** [`docs/PRD.md`](../PRD.md) sections 6 and 7 and Appendix B.
+**Gating rule:** no calendar dates. The owner replied `go` on the [implementation plan](../plans/0.5.0-core-implementation-plan.md). A milestone exits only when its exit criteria are evidenced.
 **Shipped history:** `CHANGELOG.md` wins over section 5 if they differ.
 
 ## 1. Where this stands
 
 0.4.0 is the baseline the PRD was written against: seeded faults, pure invariants, hash-chained traces, optional HMAC, OpenTelemetry-compatible span export with no extra required dependency, a fuzzer, and a control plane that defaults to SQLite WAL.
 
-The older roadmap (`docs/plans/2026-11-14-sota-roadmap.md`, items R1-R7, milestones M0-M3) is not the plan for 0.5.0. It stays in the repo as history. Where it conflicts with the PRD, the PRD wins. Several R items were cut; the trigger that would reopen each one is in PRD Appendix B.
+The older roadmap (`docs/plans/2026-11-14-sota-roadmap.md`, items R1-R7, milestones M0-M3) is not the plan for 0.5.0. It was removed from the tree and remains in git history. Where it conflicted with the PRD, the PRD wins. Several R items were cut; the trigger that would reopen each one is in PRD Appendix B.
 
-`docs/architecture-decoupling.md` is cited by the PRD and is not in this tree. Overhead has one statement: doc 12, NFR-PERF-01.
+**FR-DOC-2 and FR-DOC-3.** Both name files that were removed (`docs/architecture-decoupling.md` and the old roadmap). Those files are not restored. FR-DOC-2, one overhead statement, is satisfied by [doc 12](12-non-functional-requirements.md), NFR-PERF-01. FR-DOC-3, "where we stand" at 0.4.0, is satisfied by this section.
 
 ## 2. Forward milestones (PRD section 7)
 
-Do not start these until the owner replies `go`.
+The order and the gates below still apply.
 
 | Milestone | Scope | Exit | Status |
 |---|---|---|---|
-| V0 docs and decorator | FR-DOC-1..4, FR-INT-1, FR-INT-4 | Docs match this positioning and the 0.4.0 design; `@ac.tool` matches the manual 3-call trace pattern; `AGENTCRASH_DISABLED=1` leaves return values unchanged | Not started |
-| V1 proxies and two workflows | FR-INT-2, FR-INT-3, FR-INT-5, FR-REF-1, FR-REF-2 | MCP and HTTP each produce a verdict; the real-agent integration log is written and its bugs are fixed; **then** run the validation gate | Not started |
+| V0 docs and decorator | FR-DOC-1..4, FR-INT-1, FR-INT-4 | Docs match this positioning and the 0.4.0 design; `@ac.tool` matches the manual 3-call trace pattern; `AGENTCRASH_DISABLED=1` leaves return values unchanged | Done, unreleased |
+| V1 proxies and two workflows | FR-INT-2, FR-INT-3, FR-INT-5, FR-REF-1, FR-REF-2 | MCP and HTTP each produce a verdict; the real-agent integration log is written and its bugs are fixed; **then** run the validation gate | Partly done, unreleased. Built: MCP proxy (FR-INT-2, MCP half of FR-INT-5) and checkout workflow (FR-REF-1). Not built: HTTP interceptor and the real-agent run |
 | V2 vocabulary and CI | FR-FLT-1..3, FR-INV-1..4, FR-CI-1, FR-CI-2 | `rate_limit`, `stale_read`, `duplicate_delivery`; `exactly_once`, `bounded_retries`, `no_action_after_untrusted`; claims block on every built-in; JUnit; `--baseline` with `--fail-on-regression` | Not started |
 | V3 evidence | FR-EVD-1..3, FR-EVD-5, then FR-EVD-4 and FR-REF-3 if the gate allows | `agentcrash bundle` and `verify`; tamper test fails; scope sentence and declared-only sentence present | Not started |
 
@@ -49,6 +49,10 @@ Carried from PRD section 4. No domain logic in core. No LLM in a verdict. No orc
 ## 5. Changelog
 
 Versions follow SemVer. While the version is `0.x`, minor releases may break the API. The text below is a pointer. `CHANGELOG.md` is complete.
+
+### Unreleased
+
+`@ac.tool`, `InjectedTimeout`, `mutating` and `untrusted` event fields, run manifest, `rules/v1`, `agentcrash mcp-proxy`, checkout reference workflow, Windows in CI. `duplicate_mutating_effect` now skips `mutating: false` and counts the new `unknown` status. Redaction covers more key names and every `error`.
 
 ### 0.4.0
 
@@ -79,7 +83,7 @@ Chaos engineering for any agentic workflow: the core no longer ships domain code
 
 Preferred LLM endpoint variables: `AGENTCRASH_LLM_BASE_URL` and `AGENTCRASH_LLM_API_KEY`. Older names still work.
 
-Also in 0.3.0: built-in invariants registered by `check`, MIT license, `tests/test_generic_core.py`, per-run hash chains, `check --verify-chain`, trusted-publishing workflow. Performance evidence for NFR-PERF-01 is the bench file cited by doc 12 (about 5.7% on the manual path, budget 10%).
+Also in 0.3.0: built-in invariants registered by `check`, MIT license, `tests/test_generic_core.py`, per-run hash chains, `check --verify-chain`, trusted-publishing workflow. Performance evidence for NFR-PERF-01 is in [doc 12](12-non-functional-requirements.md).
 
 ### 0.2.0
 
@@ -87,7 +91,7 @@ First installable split of the SDK, control plane and `check` CLI. It shipped do
 
 ## 6. Cost tracking
 
-Default runs make no model calls. Cost appears only when a host opts in to `fetch_live_patch` against its own endpoint. CI cost is the Python 3.11-3.13 matrix. See `docs/phase7-evidence/cost-sheet.md` if that file is present. Do not add a model to the verdict path to "save" a session.
+Default runs make no model calls. Cost appears only when a host opts in to `fetch_live_patch` against its own endpoint. CI cost is the Python 3.11-3.13 matrix. Do not add a model to the verdict path to "save" a session.
 
 ## 7. Open questions
 

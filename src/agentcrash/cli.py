@@ -1,7 +1,8 @@
-"""AgentCrash core command-line entry point: ``check`` + ``serve``.
+"""AgentCrash core command-line entry point: ``check``, ``serve`` and ``mcp-proxy``.
 
 ``check`` verifies registry invariants against an SDK-schema JSONL trace;
-``serve`` runs the loopback control plane (Lab + ``/v1`` API).
+``serve`` runs the loopback control plane (Lab + ``/v1`` API);
+``mcp-proxy`` records a stdio MCP server's tool calls and injects faults.
 
 Host-owned commands (``run`` / ``diagnose`` / ``replay``) live in the
 host's own CLI and reuse the shared helpers below (exit codes, :class:`ConfigError`,
@@ -372,22 +373,82 @@ def cmd_serve(argv: list[str]) -> int:
     return EXIT_OK
 
 
+_MCP_PROXY_USAGE = (
+    "mcp-proxy [--rules R] --trace-out T [--seed N] [--workflow W] -- <server command...>"
+)
+
+
+def cmd_mcp_proxy(argv: list[str]) -> int:
+    """Execute ``agentcrash mcp-proxy`` (exit: the server's status, or 2 on a config error).
+
+    stdout carries protocol messages only, so every diagnostic goes to stderr.
+    """
+    from agentcrash.mcp_proxy import SOURCE, ProxyConfigError, run_proxy
+    from agentcrash.rules import RulesError
+
+    split = argv.index("--") if "--" in argv else len(argv)
+    options, command = argv[:split], argv[split + 1 :]
+    parser = argparse.ArgumentParser(
+        prog="agentcrash mcp-proxy",
+        usage=f"agentcrash {_MCP_PROXY_USAGE}",
+        description="Relay a stdio MCP server, record its tool calls and inject faults. "
+        "Configure the MCP client to launch this command instead of the server.",
+    )
+    parser.add_argument("--rules", help="rules/v1 file (YAML or JSON): faults and tool settings")
+    parser.add_argument(
+        "--trace-out",
+        required=True,
+        help="JSONL trace to write; an existing file is overwritten",
+    )
+    parser.add_argument(
+        "--seed", type=int, help="seed recorded in the trace; overrides the rules file"
+    )
+    parser.add_argument(
+        "--workflow", default=SOURCE, help=f"workflow name in the trace (default: {SOURCE})"
+    )
+    args, extra = parser.parse_known_args(options)
+
+    def fail(hint: str) -> int:
+        print(f"agentcrash mcp-proxy: E_CONFIG: {hint}", file=sys.stderr)
+        return EXIT_USAGE
+
+    if not command:
+        return fail("no server command: put it after --")
+    if extra:
+        return fail(f"unrecognized arguments before --: {' '.join(extra)}")
+    try:
+        return run_proxy(
+            command,
+            args.trace_out,
+            rules_path=args.rules,
+            seed=args.seed,
+            workflow=args.workflow,
+        )
+    except (RulesError, ProxyConfigError) as exc:
+        return fail(str(exc))
+
+
 def main(argv: list[str] | None = None) -> int:
-    """Dispatch subcommands: check, serve."""
+    """Dispatch subcommands: check, serve, mcp-proxy."""
     raw = list(sys.argv[1:] if argv is None else argv)
-    if "--version" in raw:
+    # Arguments after ``--`` belong to the server command that mcp-proxy launches.
+    if "--version" in (raw[: raw.index("--")] if "--" in raw else raw):
         print(f"agentcrash {__version__}")
         return EXIT_OK
     if not raw or raw[0] in ("-h", "--help"):
-        print("usage: agentcrash [--version] {check, serve} ...")
+        print("usage: agentcrash [--version] {check, serve, mcp-proxy} ...")
         print("  check: verify registry invariants against an SDK trace")
         print("  serve: run the control plane (Lab + /v1 API, local only)")
+        print(f"  {_MCP_PROXY_USAGE}:")
+        print("    record a stdio MCP server's tool calls and inject faults")
         return EXIT_OK if raw else EXIT_USAGE
     command, rest = raw[0], raw[1:]
     if command == "check":
         return cmd_check(rest)
     if command == "serve":
         return cmd_serve(rest)
+    if command == "mcp-proxy":
+        return cmd_mcp_proxy(rest)
     print(f"agentcrash: unknown command {command!r}", file=sys.stderr)
     return EXIT_USAGE
 

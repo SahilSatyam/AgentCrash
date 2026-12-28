@@ -1,7 +1,7 @@
 # 01 - Planning and Feasibility (AgentCrash)
 
 **Status:** Aligned to the PRD | **Owner:** Founder / technical lead | **Baseline:** `agentcrash-core` 0.4.0
-**Product direction:** [`docs/PRD.md`](../PRD.md) (2026-12-15), target 0.5.0. Final draft. Do not implement until the owner replies `go`.
+**Product direction:** [`docs/PRD.md`](../PRD.md) (2026-12-15), target 0.5.0. The owner replied `go` on the [implementation plan](../plans/0.5.0-core-implementation-plan.md).
 **ADLC lens:** Startup feasibility. Milestone-gated, no calendar dates.
 
 ## 1. Project at a glance
@@ -9,10 +9,10 @@
 - **Product:** AgentCrash, PyPI package `agentcrash-core` (import `agentcrash`, MIT, Python 3.11+), version 0.4.0.
 - **One sentence:** a deterministic, re-runnable yes or no on what an agent did at its tool boundaries when those tools fail, with no model in the verdict.
 - **How:** the host names tool boundaries. AgentCrash injects seeded faults, writes a hash-chained JSONL trace (optional HMAC), and judges it with pure invariants.
-- **Framework-neutral by omission:** there is no adapter package. A host in plain Python, LangGraph, OpenAI Agents SDK, CrewAI or MCP uses the SDK the same way. The host owns the loop (ADR-009). Recipes, not packages, are how 0.5.0 will show that, and only after `go`.
+- **Framework-neutral by omission:** there is no adapter package. A host in plain Python, LangGraph, OpenAI Agents SDK, CrewAI or MCP uses the SDK the same way. The host owns the loop (ADR-009). Recipes, not packages, are how 0.5.0 will show that. Tools served over stdio MCP can also go through `agentcrash mcp-proxy` (unreleased).
 - **Hard rule:** deterministic invariants own every verdict. A model may only propose a `policy_patch/v1` document (ADR-001, ADR-004).
 - **Dependencies:** `pyyaml`, `jsonschema`. Optional extras: `server` (fastapi, uvicorn) and `dev`. OpenTelemetry export is dicts in-process. It does not add a required dependency.
-- **Surface today:** SDK, four fault kinds, four built-in invariants plus plugins, tracer, optional HMAC, span export, fuzzer (`check --fuzz`), policy merge patch, control plane (SQLite WAL by default), CLI `check` and `serve`.
+- **Surface today:** SDK, four fault kinds, four built-in invariants plus plugins, tracer, optional HMAC, span export, fuzzer (`check --fuzz`), policy merge patch, control plane (SQLite WAL by default), CLI `check` and `serve`. Unreleased additions are in section 4.
 
 ## 2. Problem and opportunity
 
@@ -46,14 +46,14 @@ Shipped through 0.4.0 (doc 15 and `CHANGELOG.md`):
 6. CLI `check` (exit 0/1/2/3) with `--verify-chain`, `--signing-key`, `--fuzz`, `--scan-pii`. `serve` is the other command.
 7. `to_otel_spans` / `export_otel_spans` for hosts that want standard spans. JSONL remains the evidence of record.
 
-Not in the package, specified in the PRD and waiting on `go`: decorator, MCP proxy, HTTP interceptor, three more faults, three more invariants, JUnit, baseline regression flag, bundle and `verify`, two reference workflows.
+Built after 0.4.0 and not yet released: the `@ac.tool` decorator, `agentcrash mcp-proxy` with `rules/v1`, the checkout reference workflow, and Windows in CI. Specified in the PRD and not built: HTTP interceptor, the real-agent workflow, three more faults, three more invariants, JUnit, baseline regression flag, bundle and `verify`.
 
 ## 5. Feasibility
 
 | Dimension | Assessment |
 |---|---|
 | Technical | The 0.4.0 path is demonstrated. The offline suite is the proof. 0.5.0 proxies are new code with a stated scope guard: the HTTP interceptor must not parse LLM bodies |
-| Performance | NFR-PERF-01 is met on the manual SDK path. The only statement of the number is doc 12: budget at most 10%, measured about 5.7%. The decorator path is the same budget and is not measured yet |
+| Performance | NFR-PERF-01 (manual SDK path) and NFR-PERF-01b (decorator path) are met on an idle machine. The budget and the measured figures are stated in [doc 12](12-non-functional-requirements.md) and not repeated here |
 | Determinism | Seeded triggers, gapless ids, monotonic `ts_virtual`, sorted-key envelopes. ACR001 lints the deterministic modules |
 | Adoption | Unknown until section 6 of the PRD. The plan assumes wrapping friction is the barrier (H1) and says to stop adding faults if that is not what the sessions show |
 | Legal | MIT. No compliance certification. The PRD requires every bundle summary to say it is test evidence and that the host controls what is recorded |
@@ -84,7 +84,7 @@ PRD section 9 is the current risk list (recruiting, proxy coverage gaps, HTTP ru
 
 Go, already taken, for the 0.4.0 package.
 
-The next go is the owner's reply on [`docs/PRD.md`](../PRD.md). Until that reply, this repo does not start V0. The validation gate in PRD section 6 decides whether anything beyond 0.5.0 is built. If recruiting fails inside the window the owner sets, 0.5.0 ships as specified and the gate is logged as not run.
+The owner replied `go` for 0.5.0: V0 is done and V1 partly done, neither released. The validation gate in PRD section 6 decides whether anything beyond 0.5.0 is built. If recruiting fails inside the window the owner sets, 0.5.0 ships as specified and the gate is logged as not run.
 
 ## 9. Open questions
 

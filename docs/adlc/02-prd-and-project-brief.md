@@ -1,8 +1,8 @@
 # 02 - Product Requirements Document and Project Brief (AgentCrash)
 
 **Status:** Aligned to the PRD | **Owner:** Founder (product) | **Baseline:** `agentcrash-core` 0.4.0
-**Product source of truth:** [`docs/PRD.md`](../PRD.md) (2026-12-15). Final draft for 0.5.0. Do not implement until the owner replies `go`.
-**This file:** the short brief. It states who the product is for, what 0.4.0 does, what 0.5.0 is allowed to add, and the one overhead number. It does not restate the requirement tables.
+**Product source of truth:** [`docs/PRD.md`](../PRD.md) (2026-12-15), target 0.5.0. The owner replied `go` on the [implementation plan](../plans/0.5.0-core-implementation-plan.md).
+**This file:** the short brief. It states who the product is for, what 0.4.0 does, what 0.5.0 is allowed to add, and where the overhead number lives. It does not restate the requirement tables.
 
 ## 1. Summary
 
@@ -28,9 +28,9 @@ Statements about what users want are hypotheses until the PRD section 6 sessions
 
 ## 3. Personas
 
-| Persona | Role | Touchpoint today (0.4.0) | Touchpoint in the PRD (not built) |
+| Persona | Role | Touchpoint today (0.4.0) | Touchpoint in the PRD (not in 0.4.0) |
 |---|---|---|---|
-| Host developer (primary) | Owns an agent; wants a first verdict | `AgentCrash`, `ac.run`, `step`, `record_tool`, `maybe_fault`, `@ac.workflow`, `agentcrash check` | `@ac.tool`, MCP proxy, HTTP interceptor. Target: first verdict in under 15 minutes |
+| Host developer (primary) | Owns an agent; wants a first verdict | `AgentCrash`, `ac.run`, `step`, `record_tool`, `maybe_fault`, `@ac.workflow`, `agentcrash check` | `@ac.tool` and MCP proxy (both built, unreleased), HTTP interceptor (not built). Target: first verdict in under 15 minutes |
 | Invariant author | Encodes a host rule | `register_verifier`, `check --plugin` | Same, plus a claims block on every built-in ("Proves" / "Does not prove") |
 | CI job | Fails the build on a violated invariant | Exit codes, JSON report, `--fuzz`, `--verify-chain` | JUnit next to JSON; `--baseline` with `--fail-on-regression` |
 | Governance reader (secondary, not a build target) | Reads what was and was not tested | A JSON report and a hash chain. HMAC helps only if they hold the key | Bundle summary, `verify`, declared-but-unexercised list. CI attestation is a recipe (FR-EVD-4), not a new signature scheme |
@@ -48,7 +48,7 @@ Platform and SRE work uses the same CLI and the optional control plane. It is no
 5. `python -m agentcrash check --trace run.jsonl --invariant duplicate_mutating_effect`.
 6. Read the verdict. Exit code 1 means the workflow recorded two successful calls with the same inputs.
 
-Success: a verdict with no model and no bundled demo. This path is what the overhead bench measures. It is not yet the decorator, MCP or HTTP path.
+Success: a verdict with no model and no bundled demo. The overhead bench measures this path and the `@ac.tool` path. It does not measure an MCP or HTTP path.
 
 ### Journey 2: add a host invariant
 
@@ -68,20 +68,34 @@ Success: a verdict with no model and no bundled demo. This path is what the over
 2. Call `fetch_live_patch`. Output must validate as `policy_patch/v1` or it is refused.
 3. Review the diff from `diff_policies`, apply with `policy.apply_patch`, re-run the host workflow, and re-check. The verdict still comes from the invariants.
 
+The next two journeys need a source checkout. They are not in the 0.4.0 release.
+
+### Journey 5: decorate a tool (unreleased)
+
+1. Add `@ac.tool("payments.charge")` to the tool and `mutating=False` to reads.
+2. Arm a fault and run the workflow inside `ac.run`. The agent sees `InjectedTimeout`.
+3. Write `ac.trace(run_id)` to JSONL and run `check`.
+
+### Journey 6: MCP tools, no code change (unreleased)
+
+1. Write a rules file that names the fault and marks read-only tools.
+2. In the MCP client's settings, launch `agentcrash mcp-proxy --rules rules.yaml --trace-out mcp.jsonl -- <server command>` in place of the server.
+3. Use the agent as usual, then run `agentcrash check --trace mcp.jsonl --invariant duplicate_mutating_effect`.
+
 ## 5. Goals and the overhead number
 
 Goals for 0.5.0 are G1-G4 in the PRD. Metrics and which of them are testable now are in PRD section 8. This brief does not invent a second set.
 
-**Overhead, one source of truth.** Doc 12, NFR-PERF-01, is the only place that states the budget and the measurement. Other docs cite it. They do not restate a different figure.
+**Overhead, one source of truth.** Doc 12, NFR-PERF-01 and 01b, is the only place that states the budget and the measurement. Other docs cite it. They do not restate a different figure.
 
 | Item | Value | Where |
 |---|---|---|
 | Budget | Median instrumented run at most 10% slower than the median bare run | Doc 12, NFR-PERF-01 |
-| Measured on the manual SDK path | About 5.7% (`overhead_ratio` 0.057) | `docs/phase7-evidence/bench.json`, from `bench/run_overhead.py` |
+| Measured on the manual SDK path | Stated only in [doc 12](12-non-functional-requirements.md) | `bench/run_overhead.py` |
 | What that path is | 12 steps, 2 ms stub, `run` / `step` / `maybe_fault` / `record_tool` | Doc 12 section 2 |
-| Decorator path | Same 10% budget, once `@ac.tool` exists (PRD FR-INT-1 and section 8). Not measured, because the decorator is not shipped | PRD |
+| Decorator path (`@ac.tool`) | Same budget as the manual path (PRD FR-INT-1 and section 8). Measurement stated only in doc 12 | Doc 12, NFR-PERF-01b |
 
-`docs/architecture-decoupling.md` is named by the PRD (FR-DOC-2) and is not in this tree. Until that file exists, doc 12 is the overhead statement. Do not add a second one beside it.
+`docs/architecture-decoupling.md` is named by the PRD (FR-DOC-2) and was removed. [Doc 12](12-non-functional-requirements.md) is the one overhead statement, which satisfies FR-DOC-2. Do not add a second one beside it.
 
 Other shipped targets, also owned by doc 12: 100-step trace at most 2 MB (measured about 38 KB), SDK must not raise into the host, domain vocabulary in `src/` is 0, tests need no network or model.
 
@@ -89,7 +103,7 @@ Other shipped targets, also owned by doc 12: 100-step trace at most 2 MB (measur
 
 In the 0.4.0 package: SDK, four fault kinds, four built-in invariants plus plugins, tracer, optional HMAC, OpenTelemetry-compatible span dicts with no extra required dependency, seeded fuzzer on `check --fuzz`, policy schemas and merge patch, control plane (SQLite WAL default), `check` and `serve`.
 
-Specified for 0.5.0 and not built, in PRD order: V0 docs and decorator, V1 MCP proxy and HTTP interceptor plus two reference workflows, V2 three more faults and three more invariants with claims blocks plus JUnit and baseline gating, V3 bundle and `verify`. The ODRL workflow is one reference example through `--plugin` (FR-REF-3), and only if the validation gate allows it. ODRL logic does not re-enter `src/`.
+Specified for 0.5.0 and not in 0.4.0, in PRD order: V0 docs and decorator (done, unreleased), V1 MCP proxy and HTTP interceptor plus two reference workflows (the MCP proxy and the checkout workflow are built and unreleased; the HTTP interceptor and the real-agent run are not built), V2 three more faults and three more invariants with claims blocks plus JUnit and baseline gating, V3 bundle and `verify`. The ODRL workflow is one reference example through `--plugin` (FR-REF-3), and only if the validation gate allows it. ODRL logic does not re-enter `src/`.
 
 Cut from v1, with the trigger that would bring each item back: PRD Appendix B. That includes per-framework adapter packages, plugin entry-point discovery, LLM-layer faults, sweeps and pass^k, a control map to NIST or the EU AI Act, Ed25519 signing, and generic diagnose/replay.
 

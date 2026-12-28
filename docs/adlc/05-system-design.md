@@ -1,9 +1,9 @@
 # 05 -- System design and architecture (AgentCrash)
 
-**Status:** Aligned to the PRD -- **Owner:** Tech lead -- **Describes:** `agentcrash-core` 0.4.0
-**Product direction:** [`docs/PRD.md`](../PRD.md), target 0.5.0. Final draft. Do not implement until the owner replies `go`.
+**Status:** Aligned to the PRD -- **Owner:** Tech lead -- **Describes:** `agentcrash-core` 0.4.0, plus `@ac.tool` and the MCP proxy (unreleased)
+**Product direction:** [`docs/PRD.md`](../PRD.md), target 0.5.0. The owner replied `go` on the [implementation plan](../plans/0.5.0-core-implementation-plan.md).
 **Deps:** `pyyaml` and `jsonschema`; extras `server`, `dev`. Import name `agentcrash`, MIT, Python 3.11+.
-The diagram below is the shipped process. Decorator, MCP proxy, HTTP interceptor, and `bundle` / `verify` are not in it.
+The HTTP interceptor and `bundle` / `verify` are not built and are not in the diagrams.
 
 ## 1. Startup lens
 
@@ -30,6 +30,9 @@ flowchart LR
   Dev[Developer / CI] -->|python -m agentcrash check| Core[agentcrash-core]
   Dev -->|python -m agentcrash serve| CP[Control plane + Lab]
   Host[Host workflow<br/>owns the agent loop] -->|imports SDK| Core
+  Client[MCP client] <-->|stdio| Proxy[agentcrash mcp-proxy]
+  Proxy <-->|stdio| Server[MCP server]
+  Proxy -->|JSONL trace| Files
   Core -->|JSONL trace + state| Files[(Trace / state / report files)]
   Core -->|batched POST /v1/events| CP
   Model[Optional OpenAI-compatible<br/>chat endpoint] -.->|propose policy_patch/v1| Core
@@ -39,6 +42,8 @@ flowchart LR
 |---|---|---|
 | Host workflow | Calls the SDK around its own agent loop and tools | Trusted code. Its tool results are data, not verdicts. |
 | Developer / CI | Runs `check` and `serve` | Trusted operator. A patch is never auto-applied without re-judging. |
+| MCP client | Launches the proxy in place of the MCP server | Its settings name the command the proxy runs. Trusted operator input. |
+| MCP server | Launched by the proxy | Runs with the proxy's permissions. Its results are data, not verdicts. |
 | Control plane | Receives events over `/v1` | Loopback by default. Bearer tokens via `AGENTCRASH_API_TOKENS`. |
 | Policy model (optional) | Proposes a `policy_patch/v1` through `fetch_live_patch` | Untrusted. Output is a candidate patch that must pass JSON Schema. |
 | Trace and state files | Evidence read by `check` | The chain detects accidental loss or reordering. Optional HMAC detects casual edits when the reader has the key. Neither is third-party provenance. |
@@ -58,6 +63,12 @@ flowchart TB
     SDK --> INJ
     SDK --> EXP
   end
+  subgraph Proxy process
+    MCP[mcp_proxy.py] --> RULES[rules.py<br/>rules/v1]
+    MCP --> PSDK[sdk.py<br/>one run per process]
+    PSDK --> SINK[_sink.py<br/>line per event]
+  end
+  SINK --> TRACE
   EXP -->|POST /v1/events| SRV[server.py<br/>stdlib serve or FastAPI]
   TW[tracer.py<br/>TraceWriter JSONL] --> TRACE[(trace.jsonl)]
   H -.->|optional| TW
@@ -72,7 +83,11 @@ flowchart TB
 
 | Module | Responsibility |
 |---|---|
-| `sdk.py` | `AgentCrash`, `WorkflowConfig`, `RunContext`, `FaultPolicy`. Records `run_start`, `step_start`, `tool`, `fault`, `result`, `step_end`, `run_end` events. Hash-chains them. Never raises into host code. `AGENTCRASH_DISABLED=1` makes every call a no-op. |
+| `sdk.py` | `AgentCrash`, `WorkflowConfig`, `RunContext`, `FaultPolicy`, `@ac.tool`. Records `run_start` (with the run manifest), `step_start`, `tool`, `fault`, `result`, `step_end`, `run_end` events. Hash-chains them. Capture never raises into host code; `@ac.tool` raises `InjectedTimeout` on purpose. `AGENTCRASH_DISABLED=1` makes every call a no-op. |
+| `_faultsim.py` | `InjectedTimeout` and `apply_output_fault`, the pure `poisoned_doc` and `concurrent_update` transforms shared by the SDK and the proxy. |
+| `_sink.py` | `JsonlSink`: one canonical JSON line per event, flushed at once. Internal. Assigned to `AgentCrash.sink`, written inside the SDK lock so file order is `seq` order. |
+| `rules.py` | `load_rules` for `rules/v1`, checked against `schemas/rules.json` and the fault catalog. |
+| `mcp_proxy.py` | Relays a stdio MCP server, records `tools/call`, injects faults. |
 | `_Exporter` (in `sdk.py`) | Bounded drop-oldest queue (`max_queue`, default 1000, `<=0` means unbounded). Flushes batches of 50 or at run end to `<endpoint>/v1/events`, 2 s timeout. Failures are counted and the batch is requeued best-effort. |
 | `events.py` | Event schema v1: `make_event`, `validate_event`. |
 | `injector.py` | `FAULT_CATALOG`, `FaultSchedule`, `validate_fault_entry`. Faults name no default tool. Unknown kinds raise `UnknownFaultError`. |
@@ -86,7 +101,7 @@ flowchart TB
 | `ledger.py` | `Ledger`: synthetic versioned store for tests. Produces `env_state/v1` snapshots. |
 | `scan_pii.py` | Offline raw-PII scan used by `check --scan-pii`. |
 | `server.py` | Control plane: stdlib `serve()` and lazy `create_fastapi_app()`. Default store is SQLite WAL (`get_storage`). |
-| `cli.py` | `check` and `serve` only, plus `--version`. |
+| `cli.py` | `check`, `serve` and `mcp-proxy`, plus `--version`. |
 
 ## 4. Flows
 
@@ -152,11 +167,66 @@ flowchart LR
 - A response that is not a valid `policy_patch/v1`, or a merged policy that violates `policy/v1`, raises `PolicyRejectedError` (exit code 4 is reserved for host CLIs). Nothing is silently ignored.
 - Re-running the workflow and re-judging is the host's job. The core ships no replay runner. Diagnose and replay stay cut (PRD Appendix B).
 
+### 4.4 Decorated tool call (`@ac.tool`)
+
+```mermaid
+flowchart TD
+  A[call] --> B{SDK enabled and a run open?}
+  B -->|no| P[call the function, record nothing]
+  B -->|yes| C[count one call of the boundary, decide the fault]
+  C --> D{timeout_before_commit?}
+  D -->|yes| E[record status error, raise InjectedTimeout]
+  D -->|no| F[call the function]
+  F -->|raises| G[record status error or unknown, re-raise]
+  F -->|returns| H{timeout_after_commit?}
+  H -->|yes| I[record status ok, raise InjectedTimeout]
+  H -->|no| J[apply output fault, record status ok, return]
+```
+
+The current run and step are held in `contextvars`, so asyncio tasks inherit them and new
+plain threads do not. A call with no run open increments `ac.unrecorded_calls`. With no open
+step, the decorator opens one named after the tool. `status` records whether the effect
+committed (`ok`, `error` or `unknown`); `error` and `fault` record what the caller saw
+(ADR-010). A returned awaitable is recorded after it is awaited.
+
+### 4.5 MCP proxy
+
+```mermaid
+sequenceDiagram
+  participant C as MCP client
+  participant P as mcp-proxy
+  participant S as MCP server
+  C->>P: initialize, tools/list, ...
+  P->>S: same bytes
+  S->>P: replies
+  P->>C: same bytes
+  C->>P: tools/call (id 1)
+  P->>S: forwarded
+  S->>P: result (id 1)
+  P->>P: apply fault, record tool event
+  P->>C: result, or a synthesized timeout
+```
+
+- Startup: load the rules, resolve the command on `PATH`, launch the server with piped
+  stdin and stdout (stderr is inherited), open the trace, and start one run.
+- One thread pumps each direction. Batch arrays are relayed unchanged; their `tools/call`
+  members are recorded and get no fault. Lines that are not a JSON object or array are
+  relayed unread.
+- Each `tools/call` request counts as one call of `params.name`.
+- `timeout_before_commit` is answered by the proxy and never reaches the server.
+  `timeout_after_commit` forwards the call, records the real result, and answers with a
+  timeout instead. A later `notifications/cancelled` for an answered id is dropped.
+- An `input_required` result is forwarded and not recorded, unless the client had cancelled
+  the call.
+- Shutdown: on client EOF the proxy closes the server's stdin and drains its output. A
+  server that stays silent for 10 s is terminated. Calls with no response are recorded as
+  `unknown`, then `run_end` is written. The proxy exits with the server's status.
+
 ## 5. Determinism strategy
 
 | Rule | Where enforced |
 |---|---|
-| No wall clock, network or model call in judged paths | `verifiers.py`, `invariants.py`, `tracer.py`, `clock.py`. `tests/test_acr001.py` (ACR001 lint) fails on wall-clock reads in guarded modules. |
+| No wall clock, network or model call in judged paths | `verifiers.py`, `invariants.py`, `tracer.py`, `clock.py`. `tests/test_acr001.py` (ACR001 lint) fails on `time`, `datetime` or `random` imports in guarded modules, which also include `_faultsim.py`, `_sink.py`, `rules.py` and `mcp_proxy.py`. |
 | Time is virtual integer milliseconds | `VirtualClock`, `ts_virtual` in the tracer envelope. |
 | Canonical JSON | `sort_keys=True`, compact separators for trace lines and hashes. |
 | Fault firing is call-count based | `occurrence` per boundary (SDK) or tool/op/occurrence or `at_step` (`FaultSchedule`). |
@@ -177,8 +247,9 @@ Known gap: `AgentCrash` assigns `run_id` from `uuid4`, so SDK runs are not conte
 
 ## 7. Deployment
 
-- **Library:** `pip install agentcrash-core`. Host imports `agentcrash`.
-- **CI:** run `python -m agentcrash check ...` after the host test run. `python -m agentcrash` equals the console script; use it on Windows when Smart App Control blocks the script. CI matrix is Python 3.11-3.13 (`.github/workflows/ci.yml`), plus ruff, black (line length 100) and the offline pytest suite.
+- **Library:** `pip install agentcrash-core`. Host imports `agentcrash`. `@ac.tool` and `mcp-proxy` need a source checkout until the next release.
+- **MCP proxy:** the MCP client is configured to launch `python -m agentcrash mcp-proxy ... -- <server command>`.
+- **CI:** run `python -m agentcrash check ...` after the host test run. `python -m agentcrash` equals the console script; use it on Windows when Smart App Control blocks the script. CI matrix is Python 3.11-3.13 on Ubuntu and Windows (`.github/workflows/ci.yml`), plus ruff, black (line length 100), the offline pytest suite and the checkout reference workflow.
 - **Control plane:** `python -m agentcrash serve` binds `127.0.0.1:8901` by default. Set `AGENTCRASH_API_TOKENS` before binding anywhere else. Lab static assets stay public.
 
 ## 8. Key design decisions
@@ -202,14 +273,17 @@ Known gap: `AgentCrash` assigns `run_id` from `uuid4`, so SDK runs are not conte
 | Corrupt trace or state | `check` exits 3 with `E_TRACE_CORRUPT`. |
 | Unknown invariant, missing file, bad plugin import | `check` exits 2 with `E_CONFIG`. |
 | Raw PII in files | `check --scan-pii` exits 1 with `E_PII_LEAK`. |
+| Proxy: bad rules, unlaunchable server or unwritable trace | Exit 2 with `E_CONFIG` on stderr before anything is relayed. |
+| Proxy: recording or fault application fails | A warning on stderr. The message is relayed and the relay goes on. |
+| Proxy: client kills the process | No `run_end`. Lines already written still verify. |
 
-## 10. Measured performance (NFR-PERF-01)
+## 10. Measured performance (NFR-PERF-01, 01b)
 
-The budget and the measured numbers live only in doc 12. This design doc does not copy them. The workload is the manual SDK path (`run`, `step`, `maybe_fault`, `record_tool`), not the PRD decorator path. Command: `python bench\run_overhead.py`. Evidence file: `docs/phase7-evidence/bench.json`.
+The budget and the measured numbers live only in doc 12. This design doc does not copy them. The workloads are the manual SDK path (`run`, `step`, `maybe_fault`, `record_tool`) and the `@ac.tool` decorator path. Command: `python bench\run_overhead.py`. Evidence file: `bench/results/bench.json`.
 
 ## 11. What the design does not include yet
 
-Decorator, MCP proxy, HTTP interceptor, JUnit, baseline gating, and `bundle` / `verify` are specified in the PRD and are not components in the diagrams above. The old R1–R7 map is historical; doc 15 section 3 is the disposition. Do not add an adapter package or a diagnose command from this section.
+The HTTP interceptor, JUnit, baseline gating, and `bundle` / `verify` are specified in the PRD and are not components in the diagrams above. The old R1–R7 map is historical; doc 15 section 3 is the disposition. Do not add an adapter package or a diagnose command from this section.
 
 ## 12. Open questions
 

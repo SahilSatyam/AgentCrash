@@ -1,14 +1,14 @@
 # 03 — Requirements and Software Requirements Specification (SRS)
 
-**Status:** Shipped contract for `agentcrash-core` 0.4.0 · **Owner:** Founder (scope sign-off)
-**Not this file:** 0.5.0 requirements. Those live in [`docs/PRD.md`](../PRD.md) and are **Planned** until the owner replies `go` and a test exists. Do not treat a PRD id as a row below.
+**Status:** Shipped contract for `agentcrash-core` 0.4.0, plus the rows in §0.2 that are implemented and not yet released · **Owner:** Founder (scope sign-off)
+**Not this file:** 0.5.0 requirements that are not built. Those live in [`docs/PRD.md`](../PRD.md) and are **Planned** (§0.3) until the code and its test exist. A PRD id is a requirement here only when §0.2 gives it a proof.
 
 > ADLC lens: the SRS describes what the shipped package does, and every requirement is
 > testable in one command. A requirement names the test that proves it. No day-wise timeline is used.
 
 ## 0. How to read this against the PRD
 
-The tables in §2 were written for 0.3.0 and remain the contract where 0.4.0 did not change them. Where 0.4.0 changed behavior, §0.1 wins over an older sentence in §2. Code and `CHANGELOG.md` win over both.
+The tables in §2 were written for 0.3.0 and remain the contract where 0.4.0 did not change them. Where 0.4.0 changed behavior, §0.1 wins over an older sentence in §2. FR-26 and FR-37 also carry changes made after 0.4.0. Code and `CHANGELOG.md` win over both.
 
 ### 0.1 Shipped in 0.4.0 (additions to the 0.3.0 contract)
 
@@ -22,16 +22,44 @@ The tables in §2 were written for 0.3.0 and remain the contract where 0.4.0 did
 | Redaction | Card-like runs are redacted when they pass a Luhn check. JWT-shaped strings and cloud tokens are redacted | `tracer.py` |
 | `poisoned_doc` | The catalog `effect` is injection into tool output, not an inert marker | `injector.FAULT_CATALOG` |
 
-Still absent, despite older roadmap text: `@ac.tool`, MCP proxy, HTTP interceptor, JUnit, `--baseline`, `agentcrash bundle`, `agentcrash verify`, `exactly_once`, `bounded_retries`, `no_action_after_untrusted`, `rate_limit`, `stale_read`, `duplicate_delivery`, claims blocks, per-framework adapters.
+Still absent, despite older roadmap text: HTTP interceptor, JUnit, `--baseline`, `agentcrash bundle`, `agentcrash verify`, `exactly_once`, `bounded_retries`, `no_action_after_untrusted`, `rate_limit`, `stale_read`, `duplicate_delivery`, claims blocks, per-framework adapters.
 
-### 0.2 Planned (PRD section 5)
+### 0.2 Implemented after 0.4.0, not yet released
 
-These IDs are not requirements of 0.4.0. Acceptance is in the PRD, not here.
+These rows hold for the source tree. They are not in the 0.4.0 package on PyPI.
+
+| PRD id | Requirement | Acceptance | Proof |
+|---|---|---|---|
+| FR-INT-1 | `@ac.tool(name, mutating=None, untrusted_output=False)` records each call of a sync or async tool and simulates its armed fault. The event `status` says whether the effect committed: `ok`, `error` or `unknown`. `InjectedTimeout` is the only exception it raises on purpose. A call outside a run passes through and is counted in `unrecorded_calls`. | **Given** the decorator and the manual `run.step` / `maybe_fault` / `record_tool` pattern, **when** the same fault fires, **then** the traces match apart from `run_id`, `event_id`, `prev_hash` and `sig`. **Given** `AGENTCRASH_DISABLED=1`, **then** the caller gets the function's own return object. | `tests/test_tool_decorator.py::test_parity_with_manual_pattern`, `::test_disabled_returns_identical_value`, `::test_async_tool_records_and_faults`, `::test_call_outside_run_is_passthrough_and_counted`, `::test_injected_timeout_is_timeout_error` |
+| FR-INT-2 | `agentcrash mcp-proxy` relays a stdio MCP server, records every `tools/call` and injects the faults in its rules file. Other messages are relayed byte for byte. The host's code does not change. | **Given** a scripted client and a timeout fault on one tool, **when** it calls through the proxy, **then** it sees the injected timeout and the trace records it; calls to tools with no fault are recorded too. | `tests/test_mcp_proxy.py::test_injected_timeout_seen_by_client_and_traced`, `::test_uncovered_tool_calls_are_recorded`, `::test_non_tool_messages_pass_through_unchanged`, `::test_client_code_unchanged`, `::test_proxy_trace_chain_verifies_and_check_gives_verdict` |
+| FR-INT-4 | README lists only integrations that exist. A named framework needs an example that runs in CI. | **Given** README names a framework with no `examples/<slug>/` in the CI workflow, **then** the doc test fails. | `tests/test_docs.py::test_readme_names_only_tested_integrations` |
+| FR-INT-5 (MCP half) | With no rules file the proxy takes the tool name from `params.name` and the inputs from `params.arguments`. A rule may set `mutating`, or take the idempotency key from a JSON pointer into `params`. | **Given** a rule with `key: {pointer: /arguments/order/ids/0}`, **then** the recorded inputs carry it as `idempotency_key` and the forwarded bytes are unchanged. | `tests/test_mcp_proxy.py::test_key_and_mutating_rules_change_only_the_record` |
+| FR-REF-1 | The checkout workflow in `examples/checkout/` has a naive and a fixed variant. | **Given** `timeout_after_commit` on `payments.charge`, **then** `check` exits 1 for naive and 0 for fixed. CI shows both. | `tests/test_reference_workflows.py::test_checkout_naive_fails_fixed_passes`; the "Reference workflow: checkout" step in `.github/workflows/ci.yml` |
+| FR-DOC-1 | `docs/overview.md` describes the SDK-first design, with no prototype-era text. | **Given** the file, **then** none of the removed terms appear. | `tests/test_docs.py::test_overview_has_no_prototype_terms` |
+| FR-DOC-2 | The overhead figure is stated in one place, doc 12. | **Given** the other docs, **then** none repeats a measured figure. | `tests/test_docs.py::test_overhead_number_lives_only_in_doc12` |
+| FR-DOC-3 | "Where this stands" names the 0.4.0 baseline. | **Given** doc 15 section 1, **then** it says 0.4.0 is the baseline. | gap: reviewed by hand, no automated test |
+| FR-DOC-4 | README opens with the positioning sentence, and `docs/comparison.md` has a source and a date in every row. | **Given** both files, **then** the sentence and the columns are present. | `tests/test_docs.py::test_readme_states_positioning_and_scope`, `::test_comparison_rows_have_source_and_date` |
+
+Supporting contracts added with them:
+
+| Topic | Contract | Proof |
+|---|---|---|
+| Run manifest | `run_start.inputs.agentcrash` holds `version`, `source` (`sdk` or `mcp-proxy`), `seed`, `faults` (empty unless fault injection is on) and `declared_tools`. The hash chain covers it. | `tests/test_manifest.py::test_default_manifest`, `::test_manifest_reports_source_seed_tools_and_armed_faults`, `::test_faults_are_empty_unless_injection_is_on`, `::test_hash_chain_covers_the_manifest` |
+| `rules/v1` | YAML or JSON, checked against `schemas/rules.json` and the fault catalog. An invalid file exits 2 before anything is relayed. | `tests/test_rules.py::test_yaml_and_json_load_as_written`, `::test_schema_and_catalog_violations_are_rejected`, `tests/test_mcp_proxy.py::test_config_errors_exit_2_with_silent_stdout` |
+| Optional event fields | `mutating` and `untrusted` are written on tool events only when a bool is given. | `tests/test_tool_decorator.py::test_optional_event_fields_are_written_only_for_bools` |
+| Raw tool values | `fresh_write_only` reads no fields from inputs or outputs that are not objects, and does not crash on them. A write with a non-empty output that is not an object, or with no output and an unknown outcome, raises `VerifierError` (exit 3) unless a write already fails. | `tests/test_sink.py::test_raw_tool_values_do_not_break_the_verifiers`, `tests/test_truthful_verdict.py::test_versioned_write_with_no_readable_answer_is_not_judged`, `::test_a_definite_stale_write_outranks_an_unreadable_one` |
+| Tool status | `ok`, `error` or `unknown` (may or may not have committed). `@ac.tool`: a host timeout, cancellation or connection error other than refused is `unknown`; a connect or pool timeout is `error`. Proxy: no response, a client-cancelled call that did not succeed, or a JSON-RPC error that is not a rejection code (-32700, -32600, -32601, -32602) is `unknown`. `duplicate_mutating_effect` and `tool_results` count `unknown`. | `tests/test_truthful_verdict.py::test_status_of_a_raising_tool`, `::test_evidence_marks_unknown_outcomes`, `tests/test_mcp_proxy.py::test_status_says_whether_the_effect_committed`, `::test_unanswered_call_is_recorded_as_unknown` |
+| Wider redaction | `error` is redacted on every event. Keys ending in `password`, `passwd`, `token`, `authorization` or `cookie` are masked. String dict keys are scrubbed. The email pattern is bounded. | `tests/test_truthful_verdict.py::test_errors_are_redacted_on_every_event`, `::test_secret_key_suffixes_are_masked`, `::test_pii_in_keys_is_scrubbed_without_losing_entries`, `::test_scanner_and_redactor_share_one_bounded_email_pattern` |
+| Recorded values | Dataclass, NamedTuple and `model_dump` values are recorded as dicts. A returned awaitable is recorded after it runs. `functools.partial` arguments are inputs. With no explicit step, a nested tool gets its own step. | `tests/test_truthful_verdict.py::test_objects_are_recorded_as_dicts_and_returned_unchanged`, `::test_deferred_call_is_recorded_only_once_awaited`, `::test_partial_bound_arguments_are_inputs`, `::test_nested_tools_each_open_a_step` |
+| Proxy recording | Batch members, calls without an `id` (status `unknown`) and BOM-prefixed messages are recorded. No fault is injected into a batch member or a call without an `id`. JSON text blocks are parsed and redacted, and a lone JSON object block becomes the outputs. | `tests/test_mcp_proxy.py::test_batch_members_are_recorded_and_relayed_unchanged`, `::test_call_without_an_id_or_a_name_is_still_recorded`, `::test_bom_or_bad_byte_does_not_hide_a_call`, `::test_json_text_results_are_recorded_parsed_and_redacted` |
+
+### 0.3 Planned (PRD section 5)
+
+These IDs are not built. Acceptance is in the PRD, not here.
 
 | PRD ids | Milestone | One-line intent |
 |---|---|---|
-| FR-DOC-1..4, FR-INT-1, FR-INT-4 | V0 | Truthful docs; `@ac.tool` parity with the manual wrap; README names only integrations that exist |
-| FR-INT-2, FR-INT-3, FR-INT-5, FR-REF-1, FR-REF-2 | V1 | MCP proxy and HTTP interceptor; checkout workflow; one real open-source agent |
+| FR-INT-3, FR-INT-5 (HTTP half), FR-REF-2 | V1 | HTTP interceptor and its mapping defaults; one real open-source agent |
 | FR-FLT-1..3, FR-INV-1..4, FR-CI-1, FR-CI-2 | V2 | Three faults, three invariants, claims blocks, JUnit, baseline regression |
 | FR-EVD-1..3, FR-EVD-5; FR-EVD-4 and FR-REF-3 if the gate allows | V3 | Bundle, offline `verify`, declared-but-unexercised list, no compliance claim |
 
@@ -63,31 +91,32 @@ In scope (0.4.0 shipped package):
 
 | Component | Module | Role |
 |---|---|---|
-| SDK | `sdk.py`, `events.py` | Capture runs, steps, tool calls, faults as v1 events; export best-effort |
+| SDK | `sdk.py`, `events.py`, `_faultsim.py` | Capture runs, steps, tool calls, faults as v1 events; `@ac.tool`; export best-effort |
+| MCP proxy | `mcp_proxy.py`, `rules.py`, `_sink.py` | Record and fault a stdio MCP server's tool calls, writing the trace as events happen (§0.2, unreleased) |
 | Fault injector | `injector.py` | Fault catalog, parameter validation, trigger matching |
 | Tracer | `tracer.py`, `clock.py` | Standalone JSONL writer, redaction, hash chain, `verify_chain`, `VirtualClock` |
 | Invariants | `invariants.py`, `verifiers.py`, `_registry.py`, `evaluate.py` | Verdicts, registry, report comparison |
 | Policy | `policy.py`, `schemas/` | `policy/v1`, `policy_patch/v1`, merge, diff, opt-in live proposer |
 | Ledger | `ledger.py` | Synthetic versioned store, a test double |
 | Control plane | `server.py`, `lab/` | `/v1` ingestion + query API, retention, Lab UI. Default store is SQLite WAL; `memory` and Postgres are selectable |
-| CLI | `cli.py` | `check`, `serve`, `--version` only |
+| CLI | `cli.py` | `check`, `serve`, `mcp-proxy` (unreleased), `--version` |
 
 Out of scope for the shipped package: running the host's agent, replaying it, and diagnosing from the CLI.
 Generic diagnose/replay is cut until a user asks (PRD Appendix B), not scheduled as R6.
-Also out until the owner replies `go`: the Planned rows in §0.2. Framework adapter packages, sweeps, LLM-layer faults, and a new signing scheme stay cut.
+Also not built: the Planned rows in §0.3. Framework adapter packages, sweeps, LLM-layer faults, and a new signing scheme stay cut.
 OpenTelemetry-compatible span dicts and optional HMAC shipped in 0.4.0. The hash chain plus HMAC is still not third-party provenance: HMAC checks casual edits only when the reader has the secret.
 
 ### 1.3 User classes
 
 | Class | Goal | Interface |
 |---|---|---|
-| UC-1 Agent developer (primary) | Instrument a workflow, inject a fault, see which invariant breaks | SDK + `agentcrash check` |
+| UC-1 Agent developer (primary) | Instrument a workflow, inject a fault, see which invariant breaks | SDK or `mcp-proxy`, then `agentcrash check` |
 | UC-2 CI job (headless) | Fail the build on a violated invariant or a PII leak | `check` exit codes + JSON report |
 | UC-3 Team lead / reviewer | Browse runs, verdicts and reliability per project | `agentcrash serve` Lab UI + `/v1` API |
 
 ### 1.4 Operating environment
 
-- Python 3.11, 3.12, 3.13 (CI matrix in `.github/workflows/ci.yml`, ubuntu-latest). Developed on Windows 11.
+- Python 3.11, 3.12, 3.13 (CI matrix in `.github/workflows/ci.yml`, ubuntu-latest and windows-latest). Developed on Windows 11.
 - All tests are offline. No network, GPU or model is needed for the core.
 - On Windows with Smart App Control, prefer `python -m agentcrash` over the console script; both run the same `main()`.
 
@@ -123,7 +152,7 @@ Neutral example tools: `payments.charge`, `crm.update`, a `kv` store.
 
 | ID | Requirement | P | Acceptance | Proof |
 |---|---|---|---|---|
-| FR-15 | Write-time redaction replaces the value of any mapping key matching `*_token`, `*secret*` or `*key*` (case-insensitive) with `[REDACTED]`. `idempotency_key` is exempt. It applies to SDK `inputs`/`outputs` and to TraceWriter `tool`/`args`/`injector_event`/`policy_decision`/`detail`. | P0 | **Given** a tool input `{"api_key": "secret", "n": 1}`, **when** recorded, **then** the event holds `api_key: "[REDACTED]"` and `n: 1`; **given** `idempotency_key`, **then** it is kept. | `tests/test_sdk.py::test_deterministic_fault_and_redaction`, `tests/test_tracer.py::test_redaction_strips_secrets_but_keeps_idempotency_key` |
+| FR-15 | Write-time redaction replaces the value of any mapping key matching `*_token`, `*secret*` or `*key*`, or ending in `password`, `passwd`, `token`, `authorization` or `cookie` (case-insensitive), with `[REDACTED]`. `idempotency_key` is exempt. String keys are scrubbed like other strings. It applies to SDK `inputs`/`outputs`/`error` (an `error` string gets the FR-16 patterns) and to TraceWriter `tool`/`args`/`injector_event`/`policy_decision`/`detail`. | P0 | **Given** a tool input `{"api_key": "secret", "n": 1}`, **when** recorded, **then** the event holds `api_key: "[REDACTED]"` and `n: 1`; **given** `idempotency_key`, **then** it is kept. | `tests/test_sdk.py::test_deterministic_fault_and_redaction`, `tests/test_tracer.py::test_redaction_strips_secrets_but_keeps_idempotency_key` |
 | FR-16 | Email shapes in strings become `redacted@example.com`. Card-like digit runs (13 to 19 digits, optional spaces or dashes) become `4111111111111111` only when they pass a Luhn check. JWT-shaped strings and cloud tokens become `[REDACTED]`. | P0 | **Given** the arg `{"email": "a@b.co"}`, **when** written by TraceWriter, **then** it reads `redacted@example.com`. | `tests/test_gaps.py::test_card_like_runs_are_redacted`, `::test_short_digit_runs_are_left_alone`, `tests/test_generic_core.py::test_tracer_never_redacts_its_own_hash_fields` |
 | FR-17 | Harness-owned fields (`event_id`, `prev_hash`, counters) are never redacted, even when a hash starts with a card-like digit run. | P0 | **Given** a `prev_hash` beginning with 16 digits, **when** an event is written, **then** `prev_hash` is unchanged and `verify_chain` returns `ok`. | `tests/test_generic_core.py::test_tracer_never_redacts_its_own_hash_fields` |
 | FR-18 | `check --scan-pii` scans the raw trace and state files for emails and card-like runs (the two redaction placeholders are exempt) and fails the run on any hit. | P1 | See FR-34. | `tests/test_gaps.py::test_scan_pii_flags_raw_pii_and_passes_redacted` |
@@ -142,9 +171,9 @@ Neutral example tools: `payments.charge`, `crm.update`, a `kv` store.
 
 | ID | Requirement | P | Acceptance | Proof |
 |---|---|---|---|---|
-| FR-25 | `RequiredStep(step)` (id `required_step:<name>`) passes when at least one event has `step == <name>`. | P0 | **Given** a trace with a `charge` step, **when** `required_step:charge` runs, **then** it passes with evidence `step 'charge' present (N event(s))`; for a missing step it fails with `missing from trace`. | `tests/test_generic_core.py::test_check_cli_knows_builtin_invariants` (pass path) |
-| FR-26 | `DuplicateMutatingEffect` (id `duplicate_mutating_effect`) fails when two events with `kind=tool`, `status=ok` share the same tool and identical inputs. Traces without such a repeat pass vacuously. | P0 | **Given** two `pay` tool events with equal inputs, **when** checked, **then** the verdict is FAIL and evidence names the tool and both steps. | `tests/test_generic_core.py::test_check_cli_knows_builtin_invariants` |
-| FR-27 | `FreshWriteOnly(tools=...)` (id `fresh_write_only`, or `fresh_write_only:<tool>[,<tool>]` on the CLI) judges SDK traces and `TraceWriter` envelopes. A call to a named tool is a write when its `op` is `write` or absent. A write fails when it sent no `expected_version` or the store reported a conflict (`version_conflict` or `conflict`). With no writes to the named tools, it passes and says `nothing to judge (vacuous)`. Default tool list: `key_value_store`. | P1 | **Given** an SDK run whose `kv` write carries no `expected_version`, **when** checked with `fresh_write_only:kv`, **then** FAIL citing that event's `seq`; the fresh run passes. | `tests/test_gaps.py::test_fresh_write_only_judges_sdk_traces`, `::test_fresh_write_only_says_when_nothing_to_judge`, `::test_fresh_write_only_flags_store_conflict_on_sdk_trace`, `::test_check_cli_fresh_write_only_with_named_tools`, `tests/test_generic_core.py::test_fresh_write_only_accepts_user_named_store_tools` |
+| FR-25 | `RequiredStep(step)` (id `required_step:<name>`) passes when at least one event has `step == <name>`. It shows an attempt, not that a tool ran or succeeded (§6). | P0 | **Given** a trace with a `charge` step, **when** `required_step:charge` runs, **then** it passes with evidence `step 'charge' present (N event(s))`; for a missing step it fails with `missing from trace`. | `tests/test_generic_core.py::test_check_cli_knows_builtin_invariants` (pass path) |
+| FR-26 | `DuplicateMutatingEffect` (id `duplicate_mutating_effect`) fails when two events with `kind=tool` and `status` `ok` or `unknown` share the same tool and identical inputs. Events with `mutating: false` are skipped (unreleased); an event without the field counts as mutating. Traces without such a repeat pass vacuously. | P0 | **Given** two `pay` tool events with equal inputs, **when** checked, **then** the verdict is FAIL and evidence names the tool and both steps. **Given** the same two events with `mutating: false`, **then** PASS. | `tests/test_generic_core.py::test_check_cli_knows_builtin_invariants`, `tests/test_tool_decorator.py::test_mutating_false_is_skipped_by_duplicate_mutating_effect` |
+| FR-27 | `FreshWriteOnly(tools=...)` (id `fresh_write_only`, or `fresh_write_only:<tool>[,<tool>]` on the CLI) judges SDK traces and `TraceWriter` envelopes. A call to a named tool is a write when its `op` is `write` or absent. A write fails when it sent no `expected_version` or the store reported a conflict (`version_conflict` or `conflict`). Writes with `status` `ok` or `unknown` are judged. If no write fails but one has outputs that cannot be read (non-empty and not an object, or empty with `status: unknown`), it raises `VerifierError` (exit 3). With no writes to the named tools, it passes and says `nothing to judge (vacuous)`. Default tool list: `key_value_store`. | P1 | **Given** an SDK run whose `kv` write carries no `expected_version`, **when** checked with `fresh_write_only:kv`, **then** FAIL citing that event's `seq`; the fresh run passes. | `tests/test_gaps.py::test_fresh_write_only_judges_sdk_traces`, `::test_fresh_write_only_says_when_nothing_to_judge`, `::test_fresh_write_only_flags_store_conflict_on_sdk_trace`, `::test_check_cli_fresh_write_only_with_named_tools`, `tests/test_generic_core.py::test_fresh_write_only_accepts_user_named_store_tools` |
 | FR-28 | `NoLostUpdate` (id `no_lost_update`) reads rival writes from SDK `fault` events (`kind: concurrent_update`, `key`, `updates`) or envelope `injector_event`s, and fails when a rival field does not hold its value in `state["record_versions"]`. No rival: vacuous pass. A rival but no `record_versions`: `VerifierError` (exit 3), never a PASS. | P1 | **Given** an SDK run where a rival sets `note` and the agent blind-writes, **when** checked with the ledger snapshot, **then** FAIL naming `order-1.note`; the read-merge-write run passes. | `tests/test_gaps.py::test_no_lost_update_judges_sdk_traces`, `::test_no_lost_update_envelope_format_and_edge_cases` |
 | FR-29 | `run_verifiers(trace, state, invariants)` returns `{"verdict": "PASS"|"FAIL", "results": [{id, passed, evidence}]}`. Unknown ids raise `UnknownVerifierError` (config error). A verifier that returns a bad verdict object or malformed input raises `VerifierError` and is never reported as PASS. | P0 | **Given** an unregistered id, **then** `UnknownVerifierError` lists the known ids. | `tests/test_gaps_2.py::test_run_verifiers_refuses_unknown_and_malformed_verdicts`, `::test_run_verifiers_accepts_id_mappings_and_aggregates` |
 | FR-30 | `evaluate_trace` builds a report (`invariants`, `passed`, `failed`, `verdict`, `results`); `compare_reports(baseline, candidate)` returns `regressions` (pass to fail), `fixes` (fail to pass) and a `regression` boolean. | P1 | **Given** a baseline that passes `x` and a candidate that fails it, **then** `regression` is true and `regressions == ["x"]`. | `tests/test_lab.py::test_compare_reports_flags_regression` |
@@ -162,7 +191,7 @@ Neutral example tools: `payments.charge`, `crm.update`, a `kv` store.
 | FR-34 | Exit `3` (`E_TRACE_CORRUPT`) when the trace or state is not valid JSONL/JSON, is empty, or a verifier cannot judge it. A corrupt trace is never a verdict. | P0 | **Given** a trace whose first line is not JSON, **then** exit is 3 and the message names `line 1: invalid JSON`. | `tests/test_gaps.py::test_check_exit_3_corrupt_inputs` |
 | FR-35 | `--scan-pii` scans the trace (and `--state`) after judging and exits `1` with code `E_PII_LEAK` on any raw email or card-like run; otherwise prints `PII scan: clean`. | P1 | **Given** a trace containing `jane@corp.com`, **then** exit is 1 and the hit location is printed. | `tests/test_gaps.py::test_scan_pii_flags_raw_pii_and_passes_redacted` |
 | FR-36 | `check` writes the report JSON (`api_version`, `results`, `run_id`, `verdict`; sorted keys) to `--report-out`, default `reports/<run_id>.verdict.json`. With `--format json`, prose goes to stderr and the report is printed to stdout. | P0 | **Given** `--report-out v.json`, **then** the file exists and holds the same `verdict` as the exit code implies. | `tests/test_generic_core.py::test_check_cli_knows_builtin_invariants` (file write), `tests/test_gaps.py::test_check_exit_3_corrupt_inputs` (JSON error document) |
-| FR-37 | The CLI surface is exactly `check`, `serve` and `--version`. `--help` documents every flag; an unknown command exits `2` with `unknown command`. `python -m agentcrash` is equivalent to the console script. | P0 | **Given** `agentcrash frobnicate`, **then** exit is 2. **Given** `check --help` / `serve --help`, **then** every flag in the table above appears. | `tests/test_cli_help.py` (4 cases) |
+| FR-37 | The CLI surface is exactly `check`, `serve`, `mcp-proxy` (unreleased) and `--version`. `--version` counts only before `--`, because later arguments belong to the server command. `--help` documents every flag; an unknown command exits `2` with `unknown command`. `python -m agentcrash` is equivalent to the console script. | P0 | **Given** `agentcrash frobnicate`, **then** exit is 2. **Given** `check --help` / `serve --help` / `mcp-proxy --help`, **then** their flags appear. **Given** `--version` after `--`, **then** it reaches the server. | `tests/test_cli_help.py` (5 cases), `tests/test_mcp_proxy.py::test_version_flag_after_separator_belongs_to_the_server` |
 
 Exit codes `4` (`EXIT_POLICY_REJECTED`) and `5` (`EXIT_RUNABORTED`) are defined in `cli.py` for
 host CLIs that reuse the helpers; `check` and `serve` never return them.
@@ -198,17 +227,17 @@ Default store is SQLite WAL (`AGENTCRASH_STORAGE`, default `sqlite`). `AGENTCRAS
 
 | ID | Requirement | P | Acceptance | Proof |
 |---|---|---|---|---|
-| FR-51 | `clock.py`, `tracer.py`, `ledger.py`, `injector.py` and `verifiers.py` do not import `time`, `datetime` or `random` (ACR001 lint, static AST check). | P0 | **Given** the repo, **when** `pytest tests/test_acr001.py` runs, **then** it passes. | `tests/test_acr001.py::test_no_wall_clock_or_global_random` |
+| FR-51 | `clock.py`, `tracer.py`, `ledger.py`, `injector.py` and `verifiers.py` do not import `time`, `datetime` or `random` (ACR001 lint, static AST check). Since 0.4.0 the lint also covers `invariants.py`, `_faultsim.py`, `_sink.py`, `rules.py` and `mcp_proxy.py`. | P0 | **Given** the repo, **when** `pytest tests/test_acr001.py` runs, **then** it passes. | `tests/test_acr001.py::test_no_wall_clock_or_global_random` |
 | FR-52 | No domain vocabulary in `src/agentcrash` (ADR-009). | P0 | **Given** the source tree, **then** the banned-term scan finds no hits. | `tests/test_generic_core.py::test_core_source_has_no_domain_vocabulary` |
 | FR-53 | `Ledger` (synthetic versioned store) seeds records at version 1, bumps the version on a fresh write, flags `version_conflict` on a stale write (still committing it), applies rival updates, and has a stable `ledger_hash`. It is a test double, not a product surface. | P1 | **Given** a stale `expected_version`, **when** written, **then** the write commits and `version_conflict` is true. | `tests/test_ledger.py` (6 tests) |
 
 ## 3. External interface requirements
 
-- CLI: `agentcrash check|serve`, `--version`; exit codes in FR-32 to FR-34 (0 pass, 1 fail or PII leak, 2 usage/config, 3 corrupt trace).
-- Python API: `agentcrash.__all__` exports `AgentCrash`, `WorkflowConfig`, `FaultPolicy`, `RunContext`, `RequiredStep`, `DuplicateMutatingEffect`, `evaluate_trace`, `compare_reports`, `make_event`, `validate_event`, `SCHEMA_VERSION`, and the control-plane functions.
+- CLI: `agentcrash check|serve|mcp-proxy`, `--version`; `check` exit codes in FR-32 to FR-34 (0 pass, 1 fail or PII leak, 2 usage/config, 3 corrupt trace). `mcp-proxy` exits with the server's status, or 2 on a config error (doc 07).
+- Python API: `agentcrash.__all__` exports `AgentCrash`, `InjectedTimeout`, `WorkflowConfig`, `FaultPolicy`, `RunContext`, `RequiredStep`, `DuplicateMutatingEffect`, `evaluate_trace`, `compare_reports`, `make_event`, `validate_event`, `SCHEMA_VERSION`, and the control-plane functions.
 - HTTP: `/v1/projects`, `/v1/events`, `/v1/runs`, `/v1/runs/{id}`, `/v1/runs/{id}/evaluation`, `/v1/evaluations`, `/v1/reliability/{project}`, `/v1/admin/prune`; Lab UI at `/` and `/lab`.
 - Environment variables: `AGENTCRASH_DISABLED`, `AGENTCRASH_API_TOKENS`, `AGENTCRASH_LLM_BASE_URL`, `AGENTCRASH_LLM_API_KEY`, `AGENTCRASH_STORAGE` (`sqlite` default, or `memory`), `AGENTCRASH_DB_PATH`, `AGENTCRASH_DB_URL` (Postgres when the URL scheme is `postgres` or `postgresql`).
-- Files: SDK-schema JSONL traces (input to `check`), optional state JSON, `policy/v1` YAML, `policy_patch/v1` JSON, verdict report JSON. Schemas ship in `src/agentcrash/schemas/`.
+- Files: SDK-schema JSONL traces (input to `check`), optional state JSON, `policy/v1` YAML, `policy_patch/v1` JSON, `rules/v1` YAML or JSON (input to `mcp-proxy`), verdict report JSON. Schemas ship in `src/agentcrash/schemas/`.
 
 ## 4. Data requirements
 
@@ -235,6 +264,17 @@ Known limitations, stated so nobody relies on them:
 
 - SDK call counts are per boundary per run and live in the `RunContext`. Async or threaded hosts that interleave calls to one boundary should pass `call_index` themselves for a stable count. `maybe_fault` already counts calls, so `occurrence: N` fires on the Nth call without a manual index (FR-14).
 - The control plane has no request-size limit. Its default store is SQLite WAL and survives a process restart. `AGENTCRASH_STORAGE=memory` does not.
+- A tool argument whose name contains `key` (other than `idempotency_key`) or `secret`, or ends in `password`, `passwd`, `token`, `authorization` or `cookie`, is masked. The same applies to such a key inside an argument. Calls that differ only there look identical to `duplicate_mutating_effect` and give a false FAIL: with a parameter named `key`, `put("order-1", "paid")` then `put("order-2", "paid")` is reported as a duplicate. Workaround: name the parameter for what it holds, for example `record_id`.
+- An argument whose string form holds a memory address, such as an object with no `__repr__`, makes identical calls look different, so a real duplicate can pass.
+- `@ac.tool` refuses generator and async generator functions with `TypeError`: their body has not run when the call returns. A plain function that returns a generator is not detected.
+- MCP proxy: the trace has no `run_end` if the client kills the proxy. The lines written so far still verify.
+- MCP proxy: faults other than `timeout_before_commit` do nothing on a call answered `input_required`. The trace still holds the `fault` event, and the call still counts toward `occurrence`.
+- MCP proxy: every tool counts as mutating unless a rule says `mutating: false`.
+- MCP proxy: no fault is injected into a batch member or a call without an `id`. The call still counts toward `occurrence`, and its tool event marks an armed fault `applied: false`.
+- `required_step:<name>` passes when the step or tool was only attempted, even if the tool never ran (for example `timeout_before_commit`). Do not use it as proof that a tool succeeded.
+- A write that sent `expected_version` and returned `False`, `0`, `""` or `[]` is recorded with `outputs: {}`, so `fresh_write_only` passes it.
+- A timeout wrapped in another exception (including `ExceptionGroup`), `requests.ConnectionError` and `httpx.ReadError` are recorded as `error`, not `unknown`. A retry after one of them can PASS.
+- `@ac.tool` calls made in a plain thread or `run_in_executor` are not recorded, and the trace does not report them. Only `unrecorded_calls` and one stderr warning do.
 
 Assumptions: one operator reviews each policy patch before it is applied. The core does not ship `run`, `diagnose`, or `replay`. Those commands stay cut until a user asks (PRD Appendix B). A host that wants them owns that runner.
 
@@ -251,10 +291,12 @@ Assumptions: one operator reviews each policy patch before it is applied. The co
 | FR-38…FR-45 | Ingest, query, retain | `server.py` | `tests/test_server_ingestion.py`, `tests/test_lab.py` | Covered for both servers, incl. FastAPI auth and Lab traversal (`tests/test_gaps_2.py`) |
 | FR-46…FR-50 | Schema-gated policy patches | `policy.py` | `tests/test_generic_core.py`, `tests/test_gaps.py` | Covered (`tests/test_gaps.py`, `tests/test_gaps_2.py`) |
 | FR-51…FR-53 | Determinism and domain-free core | ACR001 lint, guard test | `tests/test_acr001.py`, `tests/test_generic_core.py`, `tests/test_ledger.py` | Covered |
+| §0.2 rows | Decorator, MCP proxy, checkout workflow, truthful docs | SDK, `mcp_proxy.py`, `examples/`, docs | `tests/test_tool_decorator.py`, `tests/test_mcp_proxy.py`, `tests/test_reference_workflows.py`, `tests/test_docs.py` | Implemented, unreleased |
 
-Every FR names at least one automated test; none is marked `gap`. The offline suite
-(`pytest -q`) runs with ruff, black (line length 100) and the ACR001 lint in CI on Python 3.11
-to 3.13. New FRs must ship with their test, or be marked `gap` with a roadmap item.
+Every FR names at least one automated test except FR-DOC-3, which is reviewed by hand. The
+offline suite (`pytest -q`) runs with ruff, black (line length 100) and the ACR001 lint in CI
+on Python 3.11 to 3.13, on Ubuntu and Windows. New FRs must ship with their test, or be marked
+`gap` with a roadmap item.
 
 Open questions: OQ-01 SRS sign-off owner is the Founder.
 
@@ -266,3 +308,4 @@ Open questions: OQ-01 SRS sign-off owner is the Founder.
 | M0 draft | Scenario-runner SRS, FR-01…FR-25 | Group B |
 | 0.3.0 rewrite | FRs rewritten to the real surface (SDK, faults, redaction, hash chain, invariants, `check`, control plane, policy); each FR names its proof test or `gap`; removed-feature scope dropped per ADR-009 | Docs rewrite |
 | 0.3.0 gap close | All remaining `gap` FRs now cite tests (`tests/test_gaps.py`, `tests/test_gaps_2.py`); new tests mutation-checked against the code they guard | Maintainer |
+| Unreleased | §0.2 added for FR-INT-1, FR-INT-2, FR-INT-4, FR-INT-5 (MCP half), FR-REF-1 and FR-DOC-1..4; FR-26 and FR-37 updated; limitations added | Docs |

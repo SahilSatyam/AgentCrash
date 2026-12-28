@@ -1,12 +1,12 @@
 # 06 -- Data design (AgentCrash)
 
-**Status:** Aligned to the PRD -- **Owner:** Tech lead -- **Describes:** `agentcrash-core` 0.4.0
+**Status:** Aligned to the PRD -- **Owner:** Tech lead -- **Describes:** `agentcrash-core` 0.4.0, plus the unreleased `mutating` and `untrusted` fields, `unknown` status, wider redaction, run manifest and `rules/v1`
 **Product direction:** [`docs/PRD.md`](../PRD.md). Bundle layout (FR-EVD-1) is Planned and is not a schema in this file yet. The code is the source of truth for shipped fields.
 
 ## 1. Data principles
 
 1. **JSON everywhere, files first.** Traces are JSONL, reports and state are JSON, policies are YAML. The control plane defaults to a SQLite WAL file (`AGENTCRASH_DB_PATH`, or `agentcrash.db`). `AGENTCRASH_STORAGE=memory` keeps the process-local store. A Postgres URL selects `PostgresStorage`. There is no hosted database.
-2. **Versioned schemas.** Each artifact carries a version tag: event `schema_version: 1`, `policy/v1`, `policy_patch/v1`, `env_state/v1`, verdict `api_version: "v1"`.
+2. **Versioned schemas.** Each artifact carries a version tag: event `schema_version: 1`, `policy/v1`, `policy_patch/v1`, `rules/v1`, `env_state/v1`, verdict `api_version: "v1"`.
 3. **Redact at write time.** Secrets and PII-shaped values are replaced before anything is stored, exported or hashed.
 4. **Determinism.** Canonical JSON (sorted keys), integer virtual time, no wall-clock in judged data.
 5. **Integrity signal, plus optional HMAC.** Hash chains detect accidental loss or reordering. `signing_key` adds an HMAC-SHA256 `sig`. That check needs the secret, so it is not third-party provenance. The PRD does not add another signature scheme.
@@ -19,6 +19,8 @@
 | Trace file | JSONL, one `TraceWriter` envelope per line | `TraceWriter` (`tracer.py`) | `check`, `verify_chain` | Redacted. |
 | Policy | YAML, `policy/v1` | Host | Host runner, `policy.py` | Low. |
 | Policy patch | JSON, `policy_patch/v1` | Host or `fetch_live_patch` | `apply_patch` | Low. Model-proposed, schema-gated. |
+| Rules file | YAML or JSON, `rules/v1` | Host | `mcp-proxy` | Fault payloads appear unredacted in `fault` events. |
+| Proxy trace | JSONL of SDK events (schema v1) | `mcp-proxy` | `check`, `verify_sdk_chain` | Redacted, except fault descriptors on events. |
 | State snapshot | JSON, `env_state/v1` | `Ledger.snapshot` | `check --state` | Synthetic. |
 | Verdict report | JSON | `check` | CI, humans, `POST /v1/evaluations` | Evidence strings may quote trace steps. |
 | Control-plane store | SQLite WAL by default; memory or Postgres if selected | `server.py` | Lab, `/v1` API | The SQLite file survives restart. `memory` does not. |
@@ -47,6 +49,33 @@ Catalog (`injector.py`, `FAULT_CATALOG`):
 | `poisoned_doc` | Catalog effect: inject into tool output. Not an inert marker | `tool`, `op`, `occurrence`, `doc_id`, `fixture_key`, `payload` (all optional) | `occurrence=1` |
 
 `validate_fault_entry(kind, params)` returns `{"kind", "at_step": None, "params": <defaults + params>}`. It rejects non-string kinds, unknown kinds, non-object params, unknown param names and missing required params. Triggers: by `tool`/`op`/`occurrence` call count, or by `at_step` (1-based loop step). No fault has a default tool target.
+
+### 3.2 Rules file (`rules/v1`, unreleased)
+
+Read by `mcp-proxy` through `rules.load_rules`. A `.json` path is parsed as JSON, anything else as YAML. Schema: `src/agentcrash/schemas/rules.json`.
+
+```yaml
+schema_version: rules/v1
+seed: 42
+declared_tools: [payments.charge, payments.status]
+faults:
+  payments.charge: {kind: timeout_after_commit, occurrence: 1}
+tools:
+  - {name: payments.status, mutating: false}
+  - {name: crm.update, key: {pointer: /arguments/record/id}}
+```
+
+| Field | Rule |
+|---|---|
+| `schema_version` | Required. Exactly `rules/v1`. |
+| `seed` | Optional integer, recorded in the run manifest. `--seed` overrides it. |
+| `declared_tools` | Optional list of strings, recorded in the run manifest. |
+| `faults` | Optional map of tool name to a flat fault descriptor: `kind` (required), `occurrence` (integer from 1, or `all`), the kind's catalog params, and `as` (`tool_error`, the default, or `jsonrpc_error`; the shape of a proxy timeout). Each entry is checked against the fault catalog. |
+| `tools[]` | Optional. `name` (required), `mutating`, `key`, `match`. |
+| `tools[].key` | Exactly one of `pointer` (RFC 6901) or `header`. The proxy resolves `pointer` against the request's `params` and records the value as `inputs.idempotency_key`, unless the arguments already carry one. |
+| `tools[].match`, `tools[].key.header`, `llm_hosts` | Accepted by the schema for the planned HTTP interceptor. The proxy ignores them. |
+
+Other top-level keys, and other keys inside a tool rule, are refused.
 
 ## 4. Policy schema (`policy/v1`) and patch (`policy_patch/v1`)
 
@@ -115,16 +144,42 @@ Two JSON shapes exist. `check` loads any JSONL file as a list of objects, and ea
 | `step` | string or null | Step name. For `fault` events, the boundary name. |
 | `parent_step` | string or null | Reserved. The SDK does not set it today. |
 | `kind` | string | SDK emits `run_start`, `run_end`, `step_start`, `step_end`, `tool`, `fault`, `result`. |
-| `status` | string | `ok` (default) or `error`. |
+| `status` | string | `ok` (default) or `error`. Tool events can also be `unknown`. |
 | `seq` | int | Positive, gapless, starts at 1 for each run. |
 | `tool` | string or null | Tool name for `tool` events. |
-| `inputs` | object | Redacted. `{}` when empty. |
-| `outputs` | object | Redacted. `{}` when empty. `result` events hold `{"value": str(out)[:2000]}`. |
-| `error` | string or null | `"<ExceptionName>: <message>"` on errors. Not redacted. |
-| `fault` | object or null | The fault descriptor that fired. |
+| `inputs` | object | Redacted. `{}` when empty. `@ac.tool` records the bound arguments by parameter name, including those bound by `functools.partial`, without a leading `self` or `cls`. `run_start` holds the run manifest (below). |
+| `outputs` | object | Redacted. `result` events hold `{"value": "<text>"}`: the return value converted to JSON shape, redacted, then cut to 2000 characters. `@ac.tool` records the return value as JSON, which may not be an object. Dataclass, NamedTuple and `model_dump` values are recorded as dicts, also by `record_tool`. A falsy value (`null`, `0`, `false`, `""`, `[]`) is stored as `{}`. |
+| `error` | string or null | `"<ExceptionName>: <message>"` on errors. Redacted on every event with the string patterns (§5.3). |
+| `fault` | object or null | The fault descriptor that fired. Not redacted. On a tool event, `applied: false` marks an armed fault that was not applied: the output fault had nothing to change, the tool raised, or (proxy) the call was in a batch or had no `id`. |
+| `mutating` | boolean | Optional, tool events only, written only when a bool is given. `false` marks a read-only call. Absent means mutating. |
+| `untrusted` | boolean | Optional, tool events only, written only when a bool is given. |
 | `prev_hash` | string | Added by the SDK after `make_event`. `sha256("<previous prev_hash>:<canonical JSON of the event without prev_hash>")` as hex. First link uses `GENESIS`. `make_event` itself does not emit this key. |
 
-Required keys checked by `validate_event`: `schema_version`, `event_id`, `run_id`, `project`, `workflow`, `step`, `kind`, `status`, `seq`. Also `schema_version == 1` and `seq` an int `>= 1`. `step` must be present but may be null.
+Required keys checked by `validate_event`: `schema_version`, `event_id`, `run_id`, `project`, `workflow`, `step`, `kind`, `status`, `seq`. Also `schema_version == 1` and `seq` an int `>= 1`. `step` must be present but may be null. `mutating` and `untrusted` are extra keys, so the server accepts them without a change.
+
+For a tool event, `status` records whether the effect committed, and `error` records what the caller saw. A `timeout_after_commit` call through `@ac.tool` is `status: ok` with an `InjectedTimeout` error.
+
+| `status` | Meaning | `@ac.tool` records it when | `mcp-proxy` records it when |
+|---|---|---|---|
+| `ok` | The effect committed | The function returned | A result without `isError: true` |
+| `error` | It did not commit | `timeout_before_commit`, a refused connection, a connect or pool timeout (`ConnectTimeout`, `ConnectionTimeout`, `PoolTimeout`), or any other exception not listed below | `isError: true`, a rejection code (-32700, -32600, -32601, -32602), or `timeout_before_commit` |
+| `unknown` | It may or may not have committed | `TimeoutError` or a class with `Timeout` in its name, `asyncio.CancelledError`, `KeyboardInterrupt`, or a `ConnectionError` other than refused | No response, a call without an `id`, a client-cancelled call that did not succeed, or any other JSON-RPC error |
+
+Only the exception that reaches the decorator counts. A timeout wrapped in another exception is `error` (doc 03 §6).
+
+Values `@ac.tool` cannot turn into JSON (cycles, non-string keys) are stored as `[UNRECORDABLE <type>]`. A proxy tool event stores `structuredContent` as `outputs`, or `{"content": [...]}` when there is none. In that content, a text block holding a JSON object or array is recorded parsed and redacted. A lone text block holding a JSON object is recorded as that object, so it becomes `outputs`. A `poisoned_doc` result is also marked `poisoned: true` in the trace.
+
+#### Run manifest (unreleased)
+
+`run_start.inputs.agentcrash`, covered by the hash chain:
+
+| Key | Value |
+|---|---|
+| `version` | Package version. |
+| `source` | `sdk` or `mcp-proxy`. |
+| `seed` | `WorkflowConfig.seed`, or `--seed` or the rules `seed` for the proxy. May be null. |
+| `faults` | The armed descriptors by boundary. Empty when fault injection is off. Redacted, except that `key` (a record name) is kept and only scrubbed for string patterns. |
+| `declared_tools` | `WorkflowConfig.declared_tools`, or the rules list. Empty when unset. |
 
 ### 5.2 `TraceWriter` envelope (`tracer.py`)
 
@@ -156,11 +211,13 @@ Size cap: when a line exceeds 65,536 bytes (`DETAIL_MAX_BYTES`), `detail` is rep
 | Rule | Replacement |
 |---|---|
 | Mapping key matches `*_token`, `*secret*` or `*key*` (case-insensitive), except `idempotency_key` | Value becomes `[REDACTED]` |
-| Email shape inside a string | `redacted@example.com` |
+| Mapping key ends in `password`, `passwd`, `token`, `authorization` or `cookie` (case-insensitive) | Value becomes `[REDACTED]`. `max_tokens` and `tokens_used` are kept |
+| A string mapping key holds an email, card or token shape | The key is scrubbed like any string. Keys that become equal get `#2`, `#3` |
+| Email shape inside a string (local part up to 256 characters, domain 255, last label 63) | `redacted@example.com` |
 | Digit run of 13 to 19 digits (spaces or dashes allowed) that passes a Luhn check | `4111111111111111`. A run that fails Luhn is left alone |
 | JWT-shaped string (`eyJ…`.`…`.`…`) or a cloud-token shape | `[REDACTED]` |
 
-Redaction recurses through dicts and lists. The SDK redacts `inputs` and `outputs`. `TraceWriter` redacts `tool`, `args`, `injector_event`, `policy_decision` and `detail`.
+Redaction recurses through dicts and lists. The SDK redacts `inputs`, `outputs` and `error`, not the `fault` field. Key names are not matched inside a string, so an `error` message, or a JSON string a tool returns through the SDK, is only scrubbed for the email, card and token shapes. The proxy parses a text block that holds a JSON object or array before redacting it. `TraceWriter` redacts `tool`, `args`, `injector_event`, `policy_decision` and `detail`.
 
 ## 6. State snapshot (`env_state/v1`)
 
@@ -242,8 +299,10 @@ Ingestion is idempotent on `event_id`. Run detail returns events sorted by `seq`
 | `load_state_snapshot` | Readable JSON object | `TraceCorruptError`, exit 3. |
 | `run_verifiers` | Each invariant id is a string or `{"id": ...}`. Known id. Verifier returns a `Verdict` whose `invariant_id` equals the requested id | `UnknownVerifierError` (exit 2) or `VerifierError` (exit 3). |
 | Built-in verifiers | Trace is a list of objects. `NoLostUpdate` also needs `state` to be an object | `VerifierError`, exit 3. |
+| `FreshWriteOnly` | A write that otherwise passes has a readable answer: outputs that are an object, or empty with `status: ok` | `VerifierError`, exit 3. |
 | `TraceWriter.write` | `outcome` in the allowed set, `step >= 0`, `latency >= 0`, `ts_virtual` non-decreasing | `ValueError`. |
 | `validate_fault_entry` | Known kind, known params, required params present | `UnknownFaultError`. |
+| `load_rules` | Readable YAML or JSON mapping, `rules/v1` JSON Schema, every fault known to the catalog | `RulesError`. `mcp-proxy` exits 2. |
 | `validate_policy_data` | Mapping, `schema_version == "policy/v1"`, JSON Schema | `PolicyError`. |
 | `validate_patch_data` | Object, `schema_version == "policy_patch/v1"`, JSON Schema, `patch` is an object | `PolicyRejectedError`. |
 | `submit_evaluation` | `results` is a list, each row has an `id` | `TypeError` or `ValueError`, HTTP 400. |

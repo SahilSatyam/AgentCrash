@@ -74,27 +74,35 @@ def _step_label(event: dict[str, Any]) -> Any:
 def tool_results(trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Normalize executed tool calls from either trace format.
 
-    Returns ``{"label", "tool", "op", "expected_version", "conflict"}`` per
-    successful call:
+    Returns ``{"label", "tool", "op", "expected_version", "conflict",
+    "unreadable"}`` per call that committed, or may have:
 
     - ``TraceWriter`` envelope: ``detail.phase == "tool_result"`` and
       ``outcome != "error"``; ``op`` from ``args``; versions from
       ``detail.data``.
-    - SDK event: ``kind == "tool"`` and ``status == "ok"``; ``op`` from
-      ``inputs``; ``expected_version`` from ``inputs`` (else ``outputs``);
-      the conflict flag from ``outputs.version_conflict`` or
+    - SDK event: ``kind == "tool"`` and ``status`` ``"ok"`` or ``"unknown"``;
+      ``op`` from ``inputs``; ``expected_version`` from ``inputs`` (else
+      ``outputs``); the conflict flag from ``outputs.version_conflict`` or
       ``outputs.conflict`` (what :meth:`Ledger.kv_write` returns).
+
+    ``unreadable`` is True when the store's answer cannot be read for a
+    conflict flag: a non-empty output that is not an object, or no output at
+    all from a call whose outcome is unknown.
     """
     calls: list[dict[str, Any]] = []
     for event in _events(trace):
         if _is_sdk_event(event):
-            if event.get("kind") != "tool" or event.get("status") != "ok":
+            status = event.get("status")
+            if event.get("kind") != "tool" or status not in ("ok", "unknown"):
                 continue
-            inputs = event.get("inputs") or {}
-            outputs = event.get("outputs") or {}
+            # ``@ac.tool`` records raw return values (str, list, int): no fields to read.
+            inputs, answer = event.get("inputs"), event.get("outputs")
+            inputs = inputs if isinstance(inputs, dict) else {}
+            outputs = answer if isinstance(answer, dict) else {}
             expected = inputs.get("expected_version", outputs.get("expected_version"))
             conflict = outputs.get("version_conflict", outputs.get("conflict"))
             op = inputs.get("op")
+            unreadable = not isinstance(answer, dict) if answer else status == "unknown"
         else:
             if (event.get("detail") or {}).get("phase") != "tool_result":
                 continue
@@ -104,6 +112,7 @@ def tool_results(trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
             expected = data.get("expected_version")
             conflict = data.get("version_conflict")
             op = (event.get("args") or {}).get("op")
+            unreadable = False
         calls.append(
             {
                 "label": _step_label(event),
@@ -111,6 +120,7 @@ def tool_results(trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "op": op,
                 "expected_version": expected,
                 "conflict": conflict,
+                "unreadable": unreadable,
             }
         )
     return calls
@@ -123,8 +133,10 @@ class FreshWriteOnly:
     ``"write"``, or when it has no ``op`` at all (a dedicated write tool).
     A write passes only when it sent an ``expected_version`` and the store
     reported no version conflict. Stale or version-less writes fail, even
-    though the store commits them. Works on SDK traces and ``TraceWriter``
-    envelopes (see :func:`tool_results`).
+    though the store commits them. A versioned write whose answer cannot be
+    read (see :func:`tool_results`) raises :exc:`VerifierError`, unless
+    another write already fails the check. Works on SDK traces and
+    ``TraceWriter`` envelopes.
 
     ``tools`` defaults to ``("key_value_store",)``. On the CLI, name your
     own: ``--invariant fresh_write_only:orders_db,crm.update``.
@@ -160,9 +172,15 @@ class FreshWriteOnly:
             for call in writes
             if call["conflict"] is True or call["expected_version"] is None
         ]
-        if not stale:
-            return Verdict(self.id, True, f"{len(writes)} write(s) carried the fresh version")
-        return Verdict(self.id, False, f"stale write(s) without freshness proof at {stale}")
+        if stale:
+            return Verdict(self.id, False, f"stale write(s) without freshness proof at {stale}")
+        blind = [call["label"] for call in writes if call["unreadable"]]
+        if blind:
+            raise VerifierError(
+                f"{self.id} cannot judge write(s) at {blind}: no object to read a version "
+                "conflict from"
+            )
+        return Verdict(self.id, True, f"{len(writes)} write(s) carried the fresh version")
 
 
 class NoLostUpdate:

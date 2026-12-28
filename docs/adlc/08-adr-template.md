@@ -1,6 +1,6 @@
 # 08 — Architecture Decision Records (Template + Ratified ADRs)
 
-**Status:** Approved history · **Owner:** Tech lead · **Baseline:** decisions through ADR-009
+**Status:** Approved history · **Owner:** Tech lead · **Baseline:** decisions through ADR-012; ADR-013 to ADR-016 are Proposed
 **Forward scope:** [`docs/PRD.md`](../PRD.md) (2026-12-15). Do not edit an Accepted ADR to match the PRD. Supersede it with ADR-010 or later.
 
 ## What changed after these ADRs
@@ -15,7 +15,7 @@ ADR-001 through ADR-009 stay the record of decisions already made. The PRD does 
 | Milestones | M0–M3 (ADR-006) gated 0.2.0–0.4.0 | 0.5.0 uses V0–V3 in the PRD. Adapter packages, sweeps, and diagnose/replay are cut (doc 15 section 3) |
 | Injection outcomes | Report tool-path facts | Do not split "injection ignored" from "injection refused". That split needs a judgment on natural language |
 
-New work that the PRD specifies (`@ac.tool`, MCP proxy, HTTP interceptor, claims blocks, bundle) needs its own ADR when implementation is allowed, not a silent edit here.
+New work that the PRD specifies (`@ac.tool`, MCP proxy, HTTP interceptor, claims blocks, bundle) needs its own ADR when implementation is allowed, not a silent edit here. ADR-010 to ADR-016 below are those records. The owner accepted ADR-010 to ADR-012; ADR-013 to ADR-016 are still Proposed.
 
 ## Why ADRs exist here
 
@@ -33,7 +33,7 @@ ADR, never edits history.
 # ADR-NNN: [Decision title]
 
 - **Status:** Proposed | Accepted | Rejected | Superseded
-- **Milestone:** M0 | M1 | M2 | M3 (repo-wide per ADR-006)
+- **Milestone:** V0 | V1 | V2 | V3
 - **Decision owner:** [name or role]
 - **Related requirements:** [links to 03-requirements sections]
 - **Related ADRs:** [ADR-NNN links]
@@ -388,6 +388,268 @@ The core ships no domain code. Faults name no default tool; the host names every
 
 ---
 
+## ADR-010: `@ac.tool` semantics
+
+- **Status:** Accepted
+- **Milestone:** V0
+- **Decision owner:** Tech lead
+- **Related requirements:** FR-INT-1 (plan section 3, D-02 and D-03)
+
+### Context
+
+`maybe_fault` only returns a descriptor and leaves the simulation to the host. An agent
+calls a decorated tool directly, so the tool must show the failure itself. The decorator
+also needs to find the current run and step.
+
+### Decision
+
+The event `status` records whether the effect committed: `ok`, `error`, or `unknown` when
+it may or may not have. `error` and `fault` record what the caller saw.
+
+| Kind | Real function called | Caller receives | `status` |
+|---|---|---|---|
+| no fault | yes | return value | `ok` |
+| `timeout_after_commit` | yes | raises `InjectedTimeout`, a subclass of `TimeoutError` | `ok` |
+| `timeout_before_commit` | no | raises `InjectedTimeout` | `error` |
+| `poisoned_doc`, `concurrent_update` | yes | transformed value | `ok` |
+| function raises a timeout, cancellation or connection error other than refused | yes | the original exception | `unknown` |
+| function raises anything else, including a connect or pool timeout | yes | the original exception | `error` |
+
+The planned kinds (`rate_limit`, `stale_read`, `duplicate_delivery`) are to follow the same
+rule. An output fault with nothing to change (`concurrent_update` on a non-dict) returns the
+value unchanged and marks the fault `applied: false`.
+
+`contextvars` hold the current run and step. With the SDK disabled, the function runs
+untouched. With no run, the call is not recorded, `unrecorded_calls` goes up and a warning
+prints once. With no open step, the decorator opens one named after the tool; that step
+never becomes the current step, so a nested tool gets its own. A sync function that returns
+an awaitable is recorded after the caller awaits it. Generator functions are refused.
+
+Rejected: recording `timeout_after_commit` as `status: error`. It hides the committed
+effect from `duplicate_mutating_effect` and `exactly_once`.
+
+### Consequences
+
+- A naive retry after `timeout_after_commit` records two committed calls.
+- A host that catches only a client library's timeout class will not catch `InjectedTimeout`.
+- Plain threads and `run_in_executor` do not inherit the run, and the trace does not report
+  those calls. asyncio tasks do.
+- A wrapped timeout (including `ExceptionGroup`), `requests.ConnectionError` and
+  `httpx.ReadError` are recorded as `error`, so a retry after one can PASS.
+- `required_step` passes on an attempted call, even one that never ran.
+- `concurrent_update` changes what the caller sees, not the host's store.
+
+---
+
+## ADR-011: Additive event fields in schema v1
+
+- **Status:** Accepted
+- **Milestone:** V0 (`mutating`), V1 (the rest)
+- **Decision owner:** Tech lead
+- **Related requirements:** FR-INT-1 to FR-INT-3 (plan section 3, D-04 and D-05)
+
+### Context
+
+`duplicate_mutating_effect` treated every tool event as mutating, so two identical reads
+looked like a duplicate effect. The proxies and the later bundle need more facts from the
+trace itself.
+
+### Decision
+
+Add optional content. A field that is absent keeps the 0.4.0 meaning.
+
+| Addition | Shape |
+|---|---|
+| `mutating` on tool events | boolean; absent means mutating |
+| `untrusted` on tool events | boolean |
+| `status: unknown` on tool events | a third value beside `ok` and `error` (ADR-010) |
+| kind `opaque_http` | `inputs: {method, host, path}`, `outputs: {status, elapsed_ms}`, no body |
+| run manifest | `run_start.inputs.agentcrash = {version, source, seed, faults, declared_tools}` |
+
+`duplicate_mutating_effect` skips events with `mutating: false` and counts `unknown` like
+`ok`. The planned `exactly_once` and `no_action_after_untrusted` are to skip
+`mutating: false` too. Kind `opaque_http` arrives with the planned HTTP interceptor; nothing
+emits it yet.
+
+### Consequences
+
+- 0.4.0 traces still verify their hashes. `duplicate_mutating_effect` judges them as before.
+  `fresh_write_only` now exits 3, not PASS or FAIL, when a write that would otherwise pass
+  has a non-empty output that is not an object.
+- A consumer that expects an exact key set must accept new keys, and one that expects two
+  statuses must accept `unknown`.
+- Each addition gets a glossary row in doc 04 and a field row in doc 06.
+
+---
+
+## ADR-012: MCP proxy and the `rules/v1` file
+
+- **Status:** Accepted
+- **Milestone:** V1
+- **Decision owner:** Tech lead
+- **Related requirements:** FR-INT-2, FR-INT-5 (plan section 3, D-07 and D-08)
+
+### Context
+
+The MCP path must record and fault tool calls with no host code change, across protocol
+revisions whose messages differ.
+
+### Decision
+
+- `agentcrash mcp-proxy [--rules R] --trace-out T [--seed N] [--workflow W] -- <server command>`.
+  stdio only in 0.5.0. No dependency on an MCP SDK package.
+- Record only `tools/call` requests and their responses, and change nothing else. Every other
+  byte passes through, except a `notifications/cancelled` for a call the proxy already
+  answered, which is dropped when sent on its own. A BOM does not hide a message.
+- One run per proxy process. Each `tools/call` counts as one call of `params.name`,
+  including retries after `input_required`. Record the event on the final result.
+- A call with no response or no `id` is recorded as `unknown`. So is a client-cancelled call
+  that did not succeed, and a JSON-RPC error other than -32700, -32600, -32601 and -32602.
+- Batch members are recorded and the batch is relayed unchanged. No fault is injected into a
+  batch member, a call without an `id`, or a call answered in a batch.
+- JSON text blocks are recorded parsed and redacted. A lone JSON object block becomes the
+  outputs when there is no `structuredContent`.
+- A timeout fault is answered with a synthesized tool result (`resultType: "complete"`,
+  `isError: true`) by default, or a JSON-RPC error when the fault sets `as: jsonrpc_error`.
+  `timeout_after_commit` forwards the call and records the real result before failing the
+  client. `timeout_before_commit` never forwards.
+- `poisoned_doc` and `concurrent_update` change `content`, and `structuredContent` when
+  present, because a client may read either. `concurrent_update` needs a `structuredContent`
+  object; without one nothing changes and the fault is marked `applied: false`.
+- `rules/v1` is YAML or JSON, schema-checked, and meant to be shared with the planned HTTP
+  interceptor. An unknown fault kind exits 2. Keys are a header name or an RFC 6901
+  pointer; the proxy uses pointers only. There is no expression language.
+
+### Consequences
+
+- The proxy sees only MCP tools. Streamable HTTP is not supported.
+- Pipe handling needs one thread per direction and binary pipes on Windows.
+
+---
+
+## ADR-013: HTTP interceptor
+
+- **Status:** Proposed
+- **Milestone:** V1
+- **Decision owner:** Tech lead
+- **Related requirements:** FR-INT-3, FR-INT-5 (plan section 3, D-09)
+
+### Context
+
+HTTP tool calls, including HTTPS, must be recorded and faulted with no host code change.
+LLM API traffic must never be parsed.
+
+### Decision
+
+- Patch the client transport in process, activated by
+  `agentcrash intercept --rules R --trace-out T -- python agent.py` or by
+  `http_intercept.install()` and `uninstall()`.
+- Support exactly one client family in 0.5.0, chosen from what the FR-REF-2 agent imports.
+- A host in `llm_hosts` gives an `opaque_http` event: body not read, never faulted. Else a
+  matching rule names the tool and key. Else the name is `METHOD host/path-template`, the
+  key is the `Idempotency-Key` header, and `GET`, `HEAD`, `OPTIONS` are not mutating.
+- Faults raise the client library's own timeout exceptions.
+- Never record `Authorization`, `Proxy-Authorization` or `Cookie`. Redact and cap bodies.
+
+Rejected: a forward proxy (HTTPS needs a MITM certificate authority) and patching every
+client library.
+
+### Consequences
+
+- The launcher covers Python child processes only.
+- A client library release can break the patch, so docs state a tested version range.
+- The core keeps two required dependencies.
+
+---
+
+## ADR-014: Invariant id grammar, three new invariants, claims blocks
+
+- **Status:** Proposed
+- **Milestone:** V2
+- **Decision owner:** Tech lead
+- **Related requirements:** FR-INV-1 to FR-INV-4 (plan section 3, D-10 to D-12)
+
+### Context
+
+The new invariants need named parameters. A reader needs to know what a PASS proves.
+
+### Decision
+
+- An id is `name[:arg[,arg...]]`. An arg with `=` is a named parameter, any other arg is a
+  tool name. Existing ids do not change. The full string is the id in the report.
+- `exactly_once:<tool>[,key=<pointer>]` fails when a key has more than one committed call,
+  or has attempts and no committed call (the second rule needs owner confirmation).
+- `bounded_retries:<tool>,n=<N>` fails when one operation has more than `N + 1` attempts.
+- `no_action_after_untrusted:<tool>[,...][,confirm=<name>]` fails on a mutating guarded
+  call after untrusted output with no confirmation in between.
+- Every built-in carries `claims` (`proves`, `does_not_prove`) and `declared_tools()`.
+  Both are optional for plugins. Claims stay out of report rows.
+
+### Consequences
+
+- Existing reports stay byte-stable.
+- A registry test fails when a built-in lacks a claims block.
+- A missing parameter or malformed pointer exits 2.
+
+---
+
+## ADR-015: CI outputs, JUnit and baseline gating
+
+- **Status:** Proposed
+- **Milestone:** V2
+- **Decision owner:** Tech lead
+- **Related requirements:** FR-CI-1, FR-CI-2 (plan section 3, D-13)
+
+### Context
+
+CI systems read JUnit. A team with known failures needs to block only new ones.
+
+### Decision
+
+- `check --junit-out PATH` writes one test case per invariant, with the evidence as the
+  failure message and no timestamps or host names. Exit 2 or 3 writes one `<error>` case.
+- `--baseline B` prints `regressions`, `fixes` and `new_failures` and keeps the exit code.
+- `--baseline B --fail-on-regression` exits 1 only for regressions or new failing ids. The
+  report still says FAIL (this ratchet reading needs owner confirmation).
+- The flag without `--baseline` exits 2, as does a missing baseline. An unreadable one exits 3.
+
+### Consequences
+
+- The JUnit file is byte-stable.
+- `compare_reports` gains a `new_failures` key.
+
+---
+
+## ADR-016: Evidence bundle and offline `verify`
+
+- **Status:** Proposed
+- **Milestone:** V3
+- **Decision owner:** Tech lead
+- **Related requirements:** FR-EVD-1 to FR-EVD-3, FR-EVD-5 (plan section 3, D-14)
+
+### Context
+
+A reader must re-check evidence offline. The SDK chain hashes canonical JSON, so a
+whitespace edit to a trace file does not break it.
+
+### Decision
+
+- A stored (not compressed) zip with sorted members and fixed timestamps and permissions.
+- A `bundle/v1` manifest with the sha256 and size of every member, each run's event count
+  and head hash, invariant ids, plugin modules, seed, faults and package versions. No clock.
+- `verify` rejects unexpected or oversize members, checks digests and chains, re-runs every
+  invariant and lists declared tools that were never called.
+- Exit 0 when digests, chains and re-run verdicts match, whatever the verdict. Exit 3 on a
+  mismatch, 2 on a usage error or missing plugin. Fuzz reports are refused.
+
+### Consequences
+
+- The same inputs in the same environment give the same bytes.
+- Someone who rewrites a member and its manifest digest together is caught only by CI
+  attestation (FR-EVD-4), and the docs must say so.
+
+---
+
 ## ADR index
 
 | ADR | Title | Status | Milestone |
@@ -401,6 +663,13 @@ The core ships no domain code. Faults name no default tool; the host names every
 | ADR-007 | Fourth-scenario source absent — no invented specs | Superseded (ADR-009) | M0 |
 | ADR-008 | Live-model domain agent; payment surface removed | Superseded (ADR-009) | M1 |
 | ADR-009 | Domain-free core | Accepted | 0.3.0 |
+| ADR-010 | `@ac.tool` semantics | Accepted | V0 |
+| ADR-011 | Additive event fields in schema v1 | Accepted | V0, V1 |
+| ADR-012 | MCP proxy and the `rules/v1` file | Accepted | V1 |
+| ADR-013 | HTTP interceptor | Proposed | V1 |
+| ADR-014 | Invariant id grammar, new invariants, claims blocks | Proposed | V2 |
+| ADR-015 | CI outputs: JUnit and baseline gating | Proposed | V2 |
+| ADR-016 | Evidence bundle and offline `verify` | Proposed | V3 |
 
 ## Open Questions
 
