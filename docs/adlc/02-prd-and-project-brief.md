@@ -1,59 +1,66 @@
 # 02 - Product Requirements Document and Project Brief (AgentCrash)
 
-**Status:** Draft | **Owner:** Founder (product) | **Review gate:** M0 exit review
-**ADLC lens:** Startup PRD for an AI/Agentic Development Lifecycle idea. Milestone-gated; no calendar dates.
+**Status:** Aligned to the PRD | **Owner:** Founder (product) | **Baseline:** `agentcrash-core` 0.4.0
+**Product source of truth:** [`docs/PRD.md`](../PRD.md) (2026-12-15). Final draft for 0.5.0. Do not implement until the owner replies `go`.
+**This file:** the short brief. It states who the product is for, what 0.4.0 does, what 0.5.0 is allowed to add, and the one overhead number. It does not restate the requirement tables.
 
 ## 1. Summary
 
-**Product:** AgentCrash, chaos engineering for tool-using AI agents, shipped as the `agentcrash-core` package (`import agentcrash`).
-**What it does:** The host developer wraps named tool boundaries in their own agent workflow. AgentCrash injects reproducible faults at those boundaries (ambiguous timeout, concurrent update, poisoned document marker), records each step as hash-chained JSONL, and judges the trace with deterministic invariants.
-**For whom:** developers who embed the SDK in an agent they already run, whatever the framework (plain Python, LangGraph, OpenAI Agents SDK, CrewAI, MCP).
-**What it is not:** an agent framework or runner. The host owns the loop (ADR-009).
-**Why now:** agents get real side effects (pay, update, send) while evals still grade final text. A correct-looking answer can hide a duplicate charge or a lost update.
+**One sentence:** AgentCrash gives a deterministic, re-runnable yes or no on what an agent did at its tool boundaries when those tools fail, with no model in the verdict.
 
-Lifecycle loop: Wrap -> Inject -> Trace -> Check -> (opt-in) Propose a policy patch -> Re-check.
+**Product:** `agentcrash-core` (`import agentcrash`). Chaos engineering is a technique inside that sentence, and a PyPI keyword. It is not the name of the product category we lead with.
+
+**What 0.4.0 does:** The host wraps named tool boundaries. AgentCrash injects reproducible faults (`timeout_after_commit`, `timeout_before_commit`, `concurrent_update`, `poisoned_doc`), records hash-chained JSONL with optional HMAC, and judges the trace with deterministic invariants.
+
+**For whom:** a developer who owns a tool-using agent (plain Python today; LangGraph, OpenAI Agents SDK, CrewAI and MCP are host choices, not adapter packages). A risk or audit reader may be handed the output. v1 of the PRD makes that output readable. Features aimed at that reader wait for the triggers in PRD Appendix B.
+
+**What it is not:** an agent framework, a judge, a dashboard product, or a compliance tool. The host owns the loop (ADR-009).
+
+Lifecycle today: Wrap -> Inject -> Trace -> Check -> (opt-in) Propose a policy patch -> Re-check.
 
 ## 2. Problem statement
 
-A **host developer** needs **proof that their agent handles tool failures safely** because **a correct final answer can hide a duplicate mutation or a stale write**. Today they **eyeball outputs or write one-off mocks**, which causes **silent path failures reaching production**.
+A **host developer** needs **a verdict they can re-run** on tool-boundary failures, because a correct final answer can hide a duplicate mutation, a lost update, or a write after untrusted content. Today, with 0.4.0, they hand-wrap every tool (`maybe_fault` plus `record_tool`, on the order of 10 lines) and choose from 4 fault kinds and 4 built-in invariants, all about write integrity.
 
-A **platform/SRE team** needs **regression-proof behavior under faults** because **production tools are flaky and stateful**. Today they **use tracing dashboards with no fault injection**, which causes **bugs that appear only when production is adversarial**.
+That wrapping cost is the adoption bet in the PRD (hypothesis H1). The 0.5.0 plan answers it with a decorator, an MCP proxy and an HTTP interceptor, not with more judge scores.
 
-A **safety researcher** needs **repeatable fault scenarios with ground-truth verdicts** because **manual red-teaming does not compose into a suite**. Today they **hand-craft prompts per model**, which causes **findings that go stale**.
+Statements about what users want are hypotheses until the PRD section 6 sessions run. This brief does not turn them into facts.
 
 ## 3. Personas
 
-| Persona | Role | Integration touchpoint |
-|---|---|---|
-| Host developer (primary) | Owns an agent workflow; adds the SDK | `AgentCrash(WorkflowConfig(...))`, `ac.run`, `step`, `record_tool`, `maybe_fault`, `@ac.workflow` |
-| Platform / SRE engineer | Runs checks in CI and watches reliability | `agentcrash check` exit codes, `agentcrash serve`, `/v1/reliability/{project}` |
-| Invariant author | Encodes a domain rule for a host | `register_verifier`, `check --plugin`, `FreshWriteOnly(tools=...)` |
-| Safety researcher | Builds fault suites | Fault catalog, `ac.configure_faults`, trace and report files |
+| Persona | Role | Touchpoint today (0.4.0) | Touchpoint in the PRD (not built) |
+|---|---|---|---|
+| Host developer (primary) | Owns an agent; wants a first verdict | `AgentCrash`, `ac.run`, `step`, `record_tool`, `maybe_fault`, `@ac.workflow`, `agentcrash check` | `@ac.tool`, MCP proxy, HTTP interceptor. Target: first verdict in under 15 minutes |
+| Invariant author | Encodes a host rule | `register_verifier`, `check --plugin` | Same, plus a claims block on every built-in ("Proves" / "Does not prove") |
+| CI job | Fails the build on a violated invariant | Exit codes, JSON report, `--fuzz`, `--verify-chain` | JUnit next to JSON; `--baseline` with `--fail-on-regression` |
+| Governance reader (secondary, not a build target) | Reads what was and was not tested | A JSON report and a hash chain. HMAC helps only if they hold the key | Bundle summary, `verify`, declared-but-unexercised list. CI attestation is a recipe (FR-EVD-4), not a new signature scheme |
 
-## 4. User journeys
+Platform and SRE work uses the same CLI and the optional control plane. It is not a separate product.
 
-### Journey 1: first chaos run (host developer)
+## 4. User journeys (shipped)
+
+### Journey 1: first verdict (host developer)
 
 1. `pip install agentcrash-core`.
 2. Wrap the workflow: `ac = AgentCrash(WorkflowConfig(project="billing", environment="dev", fault_injection=True, seed=42))`, then `with ac.run("pay-invoice") as run:` and `with run.step("charge") as s:`.
-3. Call `run.maybe_fault("payments.charge")` at the boundary and `s.record_tool(tool="payments.charge", inputs=..., outputs=..., status=...)` after the call.
+3. Call `run.maybe_fault("payments.charge")` at the boundary and `s.record_tool(...)` after the call.
 4. Arm a fault: `ac.configure_faults({"payments.charge": {"kind": "timeout_after_commit", "occurrence": 1}})`.
-5. Export or write the trace, then `python -m agentcrash check --trace run.jsonl --invariant duplicate_mutating_effect`.
-6. Read the verdict. Exit code 1 means the workflow retried a committed charge.
+5. `python -m agentcrash check --trace run.jsonl --invariant duplicate_mutating_effect`.
+6. Read the verdict. Exit code 1 means the workflow recorded two successful calls with the same inputs.
 
-Success: the developer reaches a verdict without a model, a network or a bundled demo.
+Success: a verdict with no model and no bundled demo. This path is what the overhead bench measures. It is not yet the decorator, MCP or HTTP path.
 
-### Journey 2: add a domain invariant (invariant author)
+### Journey 2: add a host invariant
 
 1. Implement the verifier protocol and call `register_verifier`, or use `FreshWriteOnly(tools=["crm.update"])`.
 2. Run `agentcrash check --plugin my_agent.invariants --trace run.jsonl --invariant my_rule`.
-3. Add positive and negative trace fixtures to the host repo.
+3. Add positive and negative trace fixtures in the host repo.
 
-### Journey 3: gate CI (platform engineer)
+### Journey 3: gate CI
 
-1. Run `agentcrash check --format json --report-out report.json` in the host pipeline, with `--scan-pii` where traces leave the machine.
+1. Run `agentcrash check --format json --report-out report.json`, with `--scan-pii` where traces leave the machine and `--verify-chain` when the chain matters.
 2. Fail the job on exit 1, 2 or 3.
-3. Optionally run `agentcrash serve` and point `WorkflowConfig.endpoint` at it for run history and `compare_reports` regression diffs.
+3. Optionally run `agentcrash serve`. The default store is SQLite WAL, so runs survive a process restart. Point `WorkflowConfig.endpoint` at it for ingestion. `compare_reports` can diff two reports; `--fail-on-regression` is PRD work (FR-CI-2), not a flag today.
 
 ### Journey 4: propose a fix (opt-in)
 
@@ -61,43 +68,55 @@ Success: the developer reaches a verdict without a model, a network or a bundled
 2. Call `fetch_live_patch`. Output must validate as `policy_patch/v1` or it is refused.
 3. Review the diff from `diff_policies`, apply with `policy.apply_patch`, re-run the host workflow, and re-check. The verdict still comes from the invariants.
 
-## 5. Goals and success metrics
+## 5. Goals and the overhead number
 
-| Goal | Metric | Target | Measurement |
-|---|---|---|---|
-| Low integration cost | Lines to wrap one tool boundary | Under 10 with the SDK; one line with an adapter (R1) | Journey 1 dry-run; adapter exit tests |
-| Deterministic reproduction | Same seed, same trace after normalization | 100% | `tests/test_tracer.py`, `tests/test_sdk.py`, ACR001 lint test |
-| Low overhead | Per-run overhead vs bare 12-step loop, 2 ms stub steps | At most 10% (measured about 5.7%) | `bench/run_overhead.py`, `docs/phase7-evidence/bench.json` |
-| Compact evidence | 100-step trace size | At most 2 MB (measured about 38 KB) | bench |
-| Safe by default | Host crashes caused by the SDK | 0 (never raises into host) | `tests/test_sdk.py` |
-| Domain-free core | Domain vocabulary in `src/` | 0 | `tests/test_generic_core.py` |
-| Offline verification | Tests needing network or a model | 0 | Offline test suite, CI matrix py3.11-3.13 |
+Goals for 0.5.0 are G1-G4 in the PRD. Metrics and which of them are testable now are in PRD section 8. This brief does not invent a second set.
+
+**Overhead, one source of truth.** Doc 12, NFR-PERF-01, is the only place that states the budget and the measurement. Other docs cite it. They do not restate a different figure.
+
+| Item | Value | Where |
+|---|---|---|
+| Budget | Median instrumented run at most 10% slower than the median bare run | Doc 12, NFR-PERF-01 |
+| Measured on the manual SDK path | About 5.7% (`overhead_ratio` 0.057) | `docs/phase7-evidence/bench.json`, from `bench/run_overhead.py` |
+| What that path is | 12 steps, 2 ms stub, `run` / `step` / `maybe_fault` / `record_tool` | Doc 12 section 2 |
+| Decorator path | Same 10% budget, once `@ac.tool` exists (PRD FR-INT-1 and section 8). Not measured, because the decorator is not shipped | PRD |
+
+`docs/architecture-decoupling.md` is named by the PRD (FR-DOC-2) and is not in this tree. Until that file exists, doc 12 is the overhead statement. Do not add a second one beside it.
+
+Other shipped targets, also owned by doc 12: 100-step trace at most 2 MB (measured about 38 KB), SDK must not raise into the host, domain vocabulary in `src/` is 0, tests need no network or model.
 
 ## 6. Scope
 
-In scope today: SDK, fault catalog (4 kinds), 4 built-in invariants plus plugins, tracer, policy schemas and merge patch, control plane, `check` and `serve` CLI.
+In the 0.4.0 package: SDK, four fault kinds, four built-in invariants plus plugins, tracer, optional HMAC, OpenTelemetry-compatible span dicts with no extra required dependency, seeded fuzzer on `check --fuzz`, policy schemas and merge patch, control plane (SQLite WAL default), `check` and `serve`.
 
-Planned (roadmap R1-R7, doc 15): framework adapters, fault catalog v2, invariant library v2, sweeps and pass^k, OpenTelemetry export, generic diagnose and replay driven by a host-supplied runner, release hygiene.
+Specified for 0.5.0 and not built, in PRD order: V0 docs and decorator, V1 MCP proxy and HTTP interceptor plus two reference workflows, V2 three more faults and three more invariants with claims blocks plus JUnit and baseline gating, V3 bundle and `verify`. The ODRL workflow is one reference example through `--plugin` (FR-REF-3), and only if the validation gate allows it. ODRL logic does not re-enter `src/`.
+
+Cut from v1, with the trigger that would bring each item back: PRD Appendix B. That includes per-framework adapter packages, plugin entry-point discovery, LLM-layer faults, sweeps and pass^k, a control map to NIST or the EU AI Act, Ed25519 signing, and generic diagnose/replay.
 
 ## 7. Non-goals
 
-- Hosted multi-tenant SaaS, billing, SLAs.
-- Domain logic in core. Domain checks live in host or plugin packages.
-- LLM-as-judge for verdicts. Models may propose policy patches only.
-- Orchestrating or running the host's agent.
-- Automatic repair of host source code. Patches change policy files only.
+- No LLM-as-judge in any verdict. An external judge score may appear later only as a labeled advisory field, and only if a user asks (Appendix B).
+- No orchestration of the host's agent.
+- No domain logic in core.
+- No per-framework adapter packages in 0.5.0. Framework use is a tested recipe in `examples/` when that work is allowed, not a package.
+- No plugin discovery system, no hosted service, no attack corpus, no dashboard redesign.
+- No compliance claims and no control map in 0.5.0. Regulatory notes in PRD Appendix C are background for a later trigger. They are not marketing copy.
+- No new signing scheme. Optional HMAC is already in 0.4.0. It checks casual edits when the reader has the secret. Third-party provenance, if the gate allows it, is a CI attestation recipe (FR-EVD-4), not a key the test author holds.
+- No automatic repair of host source code. Patches change policy documents only.
 - Real payment rails, real PII or production credentials in fixtures or traces.
-- Certified compliance (SOC 2, HIPAA). Synthetic-data-only posture per doc 11.
-- A bundled domain demo, scenario runner or model adapter. These were removed in 0.3.0 (ADR-009, `CHANGELOG.md`).
 
 ## 8. Requirements pointers
 
-Behavioral requirements are in doc 03, terms in doc 04, design in doc 05, data in doc 06, API in doc 07, NFRs in doc 12. Decisions are in doc 08 (ADR-001 to ADR-009).
+Shipped, testable behavior: doc 03. Terms: doc 04. Design: doc 05. Data: doc 06. API: doc 07. NFRs: doc 12. Decisions already made: doc 08 (ADR-001 to ADR-009). Forward requirements and acceptance: [`docs/PRD.md`](../PRD.md) section 5. Do not copy those IDs into doc 03 until the tests exist.
 
 ## 9. Open questions
 
-| # | Question | Owner | Resolve by |
-|---|---|---|---|
-| OQ-P1 | Which adapter lands first after R1's core decorator: LangGraph or OpenAI Agents SDK? | Product lead | M1 entry |
-| OQ-P2 | Is `agentcrash sweep` (R4) a CLI command or only an SDK function? | Product lead | M2 entry |
-| OQ-P3 | What does a host-supplied runner callable look like for R6 diagnose and replay? | Tech lead | M3 entry |
+The five questions in PRD section 10 are the open product questions: which public agent FR-REF-2 should use, who the validation-gate conversations are, where the ODRL example lives, whether to yank 0.2.0, and whether the `develop` to `main` split is intentional. Doc 15 tracks them as OQ-D1 to OQ-D5.
+
+Retired by the PRD, so they are not open:
+
+| Old question | Why it is closed |
+|---|---|
+| Which framework adapter lands first? | Adapter packages are a non-goal until 3 users on one framework say recipes are not enough |
+| Is `sweep` a CLI command? | Sweeps are backlog until a user runs more than one seed per CI job by hand |
+| What does a host runner for diagnose/replay look like? | Diagnose and replay stay cut until a user asks for automated fixes |

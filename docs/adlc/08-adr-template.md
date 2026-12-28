@@ -1,11 +1,25 @@
 # 08 — Architecture Decision Records (Template + Ratified ADRs)
 
-**Status:** Approved · **Owner:** Tech lead (startup CTO) · **Milestone:** M1 Foundations
-**Applies to:** All AgentCrash contributors, human and agent · **Lens:** ADLC for a startup idea
+**Status:** Approved history · **Owner:** Tech lead · **Baseline:** decisions through ADR-009
+**Forward scope:** [`docs/PRD.md`](../PRD.md) (2026-12-15). Do not edit an Accepted ADR to match the PRD. Supersede it with ADR-010 or later.
+
+## What changed after these ADRs
+
+ADR-001 through ADR-009 stay the record of decisions already made. The PRD does not reopen them. It does change what they imply for 0.5.0:
+
+| Topic | Still true | No longer the forward plan |
+|---|---|---|
+| Verdicts | Deterministic invariants only. A model may propose a `policy_patch/v1` and nothing else (ADR-001, ADR-004) | An external judge score is not a verdict. Appendix B allows it later only as a labeled advisory field |
+| Evidence | JSONL is the evidence of record (ADR-002) | Optional HMAC shipped in 0.4.0. It is not a new scheme and not third-party provenance. Ed25519 is cut. CI attestation is a recipe (FR-EVD-4), not an ADR yet |
+| Domain | No domain vocabulary in `src/` (ADR-009) | The ODRL workflow, if built, is an example or the other repo, never core |
+| Milestones | M0–M3 (ADR-006) gated 0.2.0–0.4.0 | 0.5.0 uses V0–V3 in the PRD. Adapter packages, sweeps, and diagnose/replay are cut (doc 15 section 3) |
+| Injection outcomes | Report tool-path facts | Do not split "injection ignored" from "injection refused". That split needs a judgment on natural language |
+
+New work that the PRD specifies (`@ac.tool`, MCP proxy, HTTP interceptor, claims blocks, bundle) needs its own ADR when implementation is allowed, not a silent edit here.
 
 ## Why ADRs exist here
 
-AgentCrash is chaos engineering for tool-using AI agents, and its load-bearing choices
+AgentCrash is a tool for deterministic proof at tool boundaries, and its load-bearing choices
 are about determinism, evidence formats, clocks, and what the diagnostic model may
 change — they decide whether a passing run means anything. This file is the blank
 template (Section 1) plus the five ratified v0 decisions, so a new contributor or fresh
@@ -388,10 +402,12 @@ The core ships no domain code. Faults name no default tool; the host names every
 | ADR-008 | Live-model domain agent; payment surface removed | Superseded (ADR-009) | M1 |
 | ADR-009 | Domain-free core | Accepted | 0.3.0 |
 
-## Open Questions (genuinely undecided, with owners)
+## Open Questions
 
-| # | Question | Owner | Resolves by |
-|---|---|---|---|
-| OQ-1 | Multi-model comparison harness across Llama variants — M2 or M3? | Tech lead | M2 exit (per ADR-006 scheme) |
-| OQ-2 | Trace retention for shared demo instances (local files vs. hosted bucket)? | Backend engineer | M3 |
-| OQ-3 | `confirm_with_user` in headless CI replay — auto-abort or scripted approver? | Product lead | M0 exit |
+These three are closed. They are not waiting on M0–M3.
+
+| # | Question | Disposition |
+|---|---|---|
+| OQ-1 | Multi-model comparison harness across Llama variants | Out of scope. The PRD does not add a model to the verdict path, and it does not schedule a comparison harness |
+| OQ-2 | Trace retention for shared demo instances (local files vs. a hosted bucket) | Decided: local files only. A hosted service is a PRD non-goal. Prune a running control plane with `/v1/admin/prune` |
+| OQ-3 | `confirm_with_user` in headless CI replay | Closed by the cut. There is no replay command. Diagnose and replay stay out until a user asks (PRD Appendix B) |

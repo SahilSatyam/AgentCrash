@@ -1,7 +1,8 @@
 # 07 -- API and CLI contracts (AgentCrash)
 
-**Status:** Draft -- **Owner:** Startup CTO (interim) -- **Last reviewed:** Phase-gated (no calendar date)
-**Describes:** `agentcrash-core` 0.3.0. Flags, exit codes and signatures below come from `src/agentcrash/` and from `python -m agentcrash check --help` / `serve --help`.
+**Status:** Aligned to the PRD -- **Owner:** Tech lead -- **Describes:** `agentcrash-core` 0.4.0
+**Product direction:** [`docs/PRD.md`](../PRD.md). Commands named there (`bundle`, `verify`, JUnit, `--baseline`, `@ac.tool`) are **Planned** and are not flags in this file.
+Flags below come from `src/agentcrash/cli.py`. `--version` prints `agentcrash 0.4.0`.
 
 ## 1. Surfaces
 
@@ -12,7 +13,7 @@
 | HTTP `/v1` control plane | v1 | Versioned by path prefix. |
 | File formats | See doc 06 | Event schema 1, `policy/v1`, `policy_patch/v1`, `env_state/v1`, verdict `api_version: "v1"`. |
 
-Removed in 0.3.0 (ADR-009): the `run`, `diagnose` and `replay` commands and their flags (`--scenario`, `--model`, `--seed`, `--agent`, `--policy`). Host-supplied runners for diagnose and replay are roadmap item R6.
+Removed in 0.3.0 (ADR-009): the `run`, `diagnose` and `replay` commands and their flags (`--scenario`, `--model`, `--seed` on those commands, `--agent`, `--policy`). Diagnose and replay stay cut (PRD Appendix B). `check` itself now has a `--seed` flag, and it applies only to `--fuzz`.
 
 Environment variables read by the core:
 
@@ -21,6 +22,9 @@ Environment variables read by the core:
 | `AGENTCRASH_DISABLED` | SDK | `1` makes every SDK API a no-op passthrough. |
 | `AGENTCRASH_API_TOKENS` | server | Comma-separated bearer tokens. Empty means loopback mode with no auth. |
 | `AGENTCRASH_LLM_BASE_URL`, `AGENTCRASH_LLM_API_KEY` | `fetch_live_patch` | OpenAI-compatible endpoint and token. `policy.py` also reads legacy fallback names. |
+| `AGENTCRASH_STORAGE` | server | `sqlite` (default) or `memory`. `postgres` / `postgresql` selects Postgres. |
+| `AGENTCRASH_DB_PATH` | server | SQLite file. Default `agentcrash.db`. |
+| `AGENTCRASH_DB_URL` | server | When the scheme is `postgres` or `postgresql`, selects `PostgresStorage`. |
 
 ## 2. CLI
 
@@ -30,7 +34,7 @@ Invoke as `python -m agentcrash <command>` (identical to the console script `age
 usage: agentcrash [--version] {check, serve} ...
 ```
 
-- `--version` anywhere in the arguments prints `agentcrash 0.3.0` and exits 0.
+- `--version` anywhere in the arguments prints `agentcrash 0.4.0` and exits 0.
 - No arguments prints usage and exits 2. `-h` or `--help` prints usage and exits 0.
 - Unknown command prints `agentcrash: unknown command '<x>'` to stderr and exits 2.
 
@@ -42,6 +46,8 @@ Verify registry invariants against an SDK-schema or `TraceWriter` JSONL trace.
 usage: agentcrash check [-h] --trace TRACE [--invariant INVARIANT]
                         [--plugin PLUGIN] [--state STATE]
                         [--report-out REPORT_OUT] [--format {text,json}]
+                        [--verify-chain] [--signing-key SIGNING_KEY]
+                        [--fuzz] [--max-cases N] [--seed SEED]
                         [--scan-pii]
 ```
 
@@ -54,6 +60,10 @@ usage: agentcrash check [-h] --trace TRACE [--invariant INVARIANT]
 | `--report-out REPORT_OUT` | no | `reports/<run_id>.verdict.json` | Verdict report path. Parent directories are created. |
 | `--format {text,json}` | no | `text` | In `json` mode human lines go to stderr and the report JSON goes to stdout. |
 | `--verify-chain` | no | off | Verify the hash chain before judging: `verify_sdk_chain` for one SDK run, `verify_chain` for a `TraceWriter` file. A break exits 3 (`E_TRACE_CORRUPT`). |
+| `--signing-key KEY` | no | none | HMAC-SHA256 key used when verifying a signed chain. |
+| `--fuzz` | no | off | Fuzz fault schedules against the trace. |
+| `--max-cases N` | no | 20 | Cap on fault-schedule combinations when `--fuzz` is set. |
+| `--seed SEED` | no | 42 | Seed for `--fuzz` only. Not a general run seed. |
 | `--scan-pii` | no | off | Scan the raw trace and state files for emails and card-like digit runs (redaction placeholders exempt). Any hit exits 1. |
 
 Built-in invariant ids, registered automatically:
@@ -115,7 +125,7 @@ Prints `AgentCrash control plane on http://<bind>:<port>/ (Lab + /v1 API)` and s
 
 ## 3. Python API
 
-All signatures below are in 0.3.0. Names marked (top) are importable from `agentcrash`.
+All signatures below are the 0.4.0 public surface unless a line says otherwise. Names marked (top) are importable from `agentcrash`. `signing_key` on `WorkflowConfig` and `to_otel_spans` / `export_otel_spans` are part of that surface. `@ac.tool` is not.
 
 ### 3.1 SDK (`agentcrash.sdk`)
 
@@ -130,6 +140,7 @@ class WorkflowConfig:                       # (top)
     api_key: str | None = None              # sent as Authorization: Bearer
     max_queue: int = 1000                   # <= 0 means unbounded
     seed: int | None = None
+    signing_key: str | bytes | None = None  # HMAC-SHA256; writes event["sig"]
 
 class AgentCrash:                           # (top)
     def __init__(self, config: WorkflowConfig | None = None, **kwargs) -> None
@@ -323,7 +334,7 @@ Transport: JSON over HTTP. Delivery is at-least-once and ingestion is idempotent
 
 Auth: if `AGENTCRASH_API_TOKENS` is non-empty, every `/v1/*` request needs `Authorization: Bearer <token>` with a token from the list, else 401. Lab assets stay public. With no tokens set, local traffic is accepted and the deployment is effectively `untrusted-local`.
 
-Two servers share one in-memory store. `python -m agentcrash serve` runs the stdlib server. `create_fastapi_app()` builds the FastAPI app (for example under uvicorn). They differ in a few routes and error shapes, listed in 4.3.
+Both servers use `get_storage()`. The default backend is SQLite WAL, shared by path (`AGENTCRASH_DB_PATH`, else `agentcrash.db`), not an in-memory dict. Set `AGENTCRASH_STORAGE=memory` for the process-local store. `python -m agentcrash serve` runs the stdlib server. `create_fastapi_app()` builds the FastAPI app (for example under uvicorn). They differ in a few routes and error shapes, listed in 4.3.
 
 ### 4.1 Endpoints
 
@@ -362,7 +373,7 @@ route parity. Remaining differences:
 | Error body key | `{"error": ...}` | `{"detail": ...}` (FastAPI convention) |
 | Lab | Explicit routes above | Mounted at `/lab` |
 
-Both stores are in-memory and reset on restart.
+Both servers use that same `get_storage()` backend. The default SQLite file survives a restart. Only `AGENTCRASH_STORAGE=memory` resets when the process exits.
 
 ## 5. Compatibility and versioning
 
@@ -374,7 +385,7 @@ Both stores are in-memory and reset on restart.
 
 ## 6. Open questions
 
-| # | Question | Owner | Resolves by |
-|---|---|---|---|
-| 1 | Unify the error body key (`error` vs FastAPI `detail`) | CTO | R4 |
-| 2 | Let `check` take a `FreshWriteOnly` tool list from the command line instead of requiring a plugin | CTO | R3 |
+| # | Question | Status |
+|---|---|---|
+| 1 | Unify the error body key (`error` vs FastAPI `detail`) | Open. Not a 0.5.0 requirement. The two servers still differ here (§4.3) |
+| 2 | Let `check` take a `FreshWriteOnly` tool list from the command line | Closed. `check --invariant fresh_write_only:<tool>[,<tool>]` is the shipped flag (§2.1) |

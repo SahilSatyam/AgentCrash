@@ -1,8 +1,9 @@
 # 10 - Testing strategy
 
-**Status:** Revised for 0.3.0 · **Owner:** Tech lead · **Last reviewed:** 2026-11-14
+**Status:** Aligned to the PRD · **Owner:** Tech lead · **Baseline:** `agentcrash-core` 0.4.0
+**Product direction:** [`docs/PRD.md`](../PRD.md). The tests in section 7 are **Planned**. Do not add them until the owner replies `go`.
 
-> How AgentCrash proves it catches real agent failures without crying wolf.
+> How AgentCrash proves a verdict is re-runnable and does not cry wolf.
 > Every test earns its runtime: the pyramid favors fast, deterministic,
 > offline checks. No test needs a model, a network, or a key.
 
@@ -23,9 +24,9 @@ Manual testing is limited to the demo loop in doc 14 and readability of
 `check` output. There is no browser test harness and no staging environment.
 
 Removed in 0.3.0 (ADR-009): scenario tests, golden-trace suites, seed
-matrices over a live model, and diagnoser-quality evaluation. They return
-only with host-supplied runners (roadmap R6) and belong to the host's own
-test suite.
+matrices over a live model, and diagnoser-quality evaluation. They are not
+coming back as core commands. A host that wants them owns that suite.
+PRD Appendix B keeps generic diagnose and replay cut until a user asks.
 
 ## 2. Unit tests
 
@@ -104,19 +105,7 @@ events each, no drops) and acceptance of non-JSON tool outputs.
 
 ## 6. Perf evidence (NFR-PERF-01)
 
-`bench/run_overhead.py` measures per-run overhead against a bare 12-step loop
-with 2 ms stub steps. Latest numbers are in
-`docs/phase7-evidence/bench.json`:
-
-| Metric | Measured | Gate |
-|---|---|---|
-| Per-run overhead vs bare loop | 5.7% (24.0 ms bare, 25.4 ms instrumented, median of 30 runs) | <= 10% |
-| Absolute overhead | ~114 us per step | reported |
-| SDK cost | ~14 us per event | reported |
-| Tracer cost | ~31 us per event | <= 60 us |
-| 100-step trace size | ~38 KB (37,797 bytes) | <= 2 MB |
-
-Re-run it after any change to `sdk.py`, `tracer.py` or `events.py`.
+`bench/run_overhead.py` measures per-run overhead against a bare 12-step loop with 2 ms stub steps. The budget, the measured numbers, and the evidence file are stated only in doc 12. This section does not copy them. Re-run the bench after any change to `sdk.py`, `tracer.py`, or `events.py`.
 
 ## 7. CI gates
 
@@ -141,18 +130,24 @@ Local equivalent on Windows (repo root):
 ```
 
 CI does not run `bench/run_overhead.py` and does not run the demo loop;
-both are manual evidence (docs 12 and 14).
+both are manual evidence (docs 12 and 14). The overhead number is stated
+only in doc 12.
 
-Milestone mapping (M0-M3 per ADR-006) and roadmap items:
+## 8. Planned tests (PRD, not in the suite)
 
-| Milestone | Test additions |
+Do not add these until the owner replies `go`. Each one is the acceptance
+test named in the PRD, not a new idea.
+
+| When | Tests |
 |---|---|
-| M0 | Current suite: tracer, SDK, verifiers, control plane, guard tests |
-| M1 | Fault catalog v2 and invariant library v2 fixtures (R2, R3) |
-| M2 | Reliability metrics tests (R4); standard-trace conversion tests (R5) |
-| M3 | Host-supplied runner contract tests for diagnose and replay (R6); release checks (R7) |
+| V0 | Decorator parity: `@ac.tool` trace equals the manual 3-call pattern. `AGENTCRASH_DISABLED=1` leaves return values unchanged. A doc test fails if the README names a framework with no example that runs in CI |
+| V1 | Scripted MCP client sees an injected timeout and a recorded call on an uncovered tool. HTTP rules: a named tool faults, an LLM request is an opaque event with no body parse, core still has 2 required dependencies. With no rules file, `Idempotency-Key` yields a usable `exactly_once` verdict once that invariant exists. Checkout workflow: FAIL on the naive retry, PASS on the fixed one |
+| V2 | Each new fault: catalog params, SDK hook, trace records kind and params, seeded replay is byte-identical. Each new invariant: positive and negative fixtures. Registry test fails if a built-in lacks a claims block. JUnit golden file. A regression against `--baseline` exits non-zero |
+| V3 | Bundle reads without the source repo. One changed trace byte fails `verify`. Re-run verdicts match or the differing invariant is named. A declared tool that never ran is listed. Generated text contains the test-evidence sentence and the declared-only sentence |
 
-## 8. Test data and fixtures
+The historical M0–M3 test map (fault catalog v2 as R2, sweeps as R4, diagnose/replay as R6) is retired. Doc 15 section 3 says which of those items survived.
+
+## 9. Test data and fixtures
 
 - Tests build traces in code through the SDK or `TraceWriter`, in `tmp_path`.
   There are no committed golden traces.
@@ -165,10 +160,10 @@ Milestone mapping (M0-M3 per ADR-006) and roadmap items:
 - `fetch_live_patch` is tested only for its opt-in default (no base URL
   returns `None`); no test calls a model.
 
-## 9. Open Questions
+## 10. Open Questions
 
 | Question | Owner | Notes |
 |---|---|---|
 | Coverage threshold gate (none today) | Tech lead | Add a number only once it can be met without padding |
-| Run `bench/run_overhead.py` in CI as a smoke gate | Tech lead | Timing noise on shared runners; decide with R7 |
+| Run `bench/run_overhead.py` in CI as a smoke gate | Tech lead | Timing noise on shared runners. The budget stays the one in doc 12 either way |
 | Windows runner in the CI matrix | Tech lead | Development is on Windows; CI is ubuntu-only today |

@@ -1,12 +1,13 @@
 # 05 -- System design and architecture (AgentCrash)
 
-**Status:** Draft -- **Owner:** Startup CTO (interim) -- **Last reviewed:** Phase-gated (no calendar date)
-**Describes:** `agentcrash-core` 0.3.0 (import `agentcrash`, MIT, Python 3.11+, deps `pyyaml` and `jsonschema`; extras `server`, `dev`).
-**Gate:** Approved only when docs 01-04 are Approved. Milestones follow ADR-006 (M0-M3); future work is tracked as roadmap items R1-R7 in `docs/plans/2026-11-14-sota-roadmap.md`. No day-wise timeline is used.
+**Status:** Aligned to the PRD -- **Owner:** Tech lead -- **Describes:** `agentcrash-core` 0.4.0
+**Product direction:** [`docs/PRD.md`](../PRD.md), target 0.5.0. Final draft. Do not implement until the owner replies `go`.
+**Deps:** `pyyaml` and `jsonschema`; extras `server`, `dev`. Import name `agentcrash`, MIT, Python 3.11+.
+The diagram below is the shipped process. Decorator, MCP proxy, HTTP interceptor, and `bundle` / `verify` are not in it.
 
 ## 1. Startup lens
 
-AgentCrash is chaos engineering for tool-using AI agents. It answers one question: **can agent reliability at tool boundaries be measured with evidence a skeptic can inspect?** The architecture serves that with three rules.
+AgentCrash gives a deterministic yes or no at tool boundaries. It answers one question: **can a reviewer re-run what the agent did at those boundaries and get the same verdict, with no model in the answer?** The architecture serves that with three rules.
 
 1. **The host owns the agent loop.** AgentCrash observes, injects faults at tool boundaries the host names, and judges the resulting trace. It never orchestrates the agent.
 2. **Deterministic invariants own verdicts** (ADR-001). A model may only propose a policy patch, and the patch is schema-gated and re-judged by the same invariants.
@@ -16,11 +17,11 @@ AgentCrash is chaos engineering for tool-using AI agents. It answers one questio
 |---|---|
 | Problem | Agents fail silently at tool boundaries (ambiguous timeouts, concurrent updates, untrusted content). Final-answer evals miss this. |
 | Users | Teams building tool-using agents in plain Python, LangGraph, OpenAI Agents SDK, CrewAI or MCP. |
-| Cost | Local-first. One pip install, no database, no required service. The control plane is optional. |
-| Evidence | JSONL trace plus a deterministic verdict JSON. Never "the model says it passed". |
-| Main risks | Flaky judging (kills trust), model-judged verdicts, scope creep into a general eval platform. |
+| Cost | Local-first. One pip install, two required dependencies. The control plane is optional. When it runs, the default store is a local SQLite file, not a hosted database. |
+| Evidence | JSONL trace plus a deterministic verdict JSON. Optional HMAC if the reader has the key. Never "the model says it passed". |
+| Main risks | Reading a bundle as a certification, model-judged verdicts, and the HTTP interceptor growing into an LLM parser (PRD section 9). |
 
-Removed in 0.3.0 (ADR-009, CHANGELOG): the bundled `run`, `diagnose` and `replay` commands, the scenario runner, golden suite and demo domain tools. Host-supplied runners for diagnose/replay are roadmap item R6.
+Removed in 0.3.0 (ADR-009, CHANGELOG): the bundled `run`, `diagnose` and `replay` commands, the scenario runner, golden suite and demo domain tools. Diagnose and replay stay cut until a user asks (PRD Appendix B). They are not roadmap item R6.
 
 ## 2. C4 context (Level 1)
 
@@ -40,7 +41,7 @@ flowchart LR
 | Developer / CI | Runs `check` and `serve` | Trusted operator. A patch is never auto-applied without re-judging. |
 | Control plane | Receives events over `/v1` | Loopback by default. Bearer tokens via `AGENTCRASH_API_TOKENS`. |
 | Policy model (optional) | Proposes a `policy_patch/v1` through `fetch_live_patch` | Untrusted. Output is a candidate patch that must pass JSON Schema. |
-| Trace and state files | Evidence read by `check` | Trusted only as far as `verify_chain` and strict loading allow. The chain detects accidental loss or reordering, not tampering. |
+| Trace and state files | Evidence read by `check` | The chain detects accidental loss or reordering. Optional HMAC detects casual edits when the reader has the key. Neither is third-party provenance. |
 
 ## 3. Components (Level 2)
 
@@ -84,7 +85,7 @@ flowchart TB
 | `policy.py` | `policy/v1` loading, `policy_patch/v1` validation, RFC 7396 merge, `diff_policies`, opt-in `fetch_live_patch`. |
 | `ledger.py` | `Ledger`: synthetic versioned store for tests. Produces `env_state/v1` snapshots. |
 | `scan_pii.py` | Offline raw-PII scan used by `check --scan-pii`. |
-| `server.py` | In-memory control plane: stdlib `serve()` and lazy `create_fastapi_app()`. |
+| `server.py` | Control plane: stdlib `serve()` and lazy `create_fastapi_app()`. Default store is SQLite WAL (`get_storage`). |
 | `cli.py` | `check` and `serve` only, plus `--version`. |
 
 ## 4. Flows
@@ -149,7 +150,7 @@ flowchart LR
 
 - `fetch_live_patch` runs only when `AGENTCRASH_LLM_BASE_URL` is set (token from `AGENTCRASH_LLM_API_KEY`, plus legacy fallback names read in `policy.py`). It calls `<base>/chat/completions` on any OpenAI-compatible server. Transport failure returns `None` so the host can fall back to its own patch.
 - A response that is not a valid `policy_patch/v1`, or a merged policy that violates `policy/v1`, raises `PolicyRejectedError` (exit code 4 is reserved for host CLIs). Nothing is silently ignored.
-- Re-running the workflow and re-judging is the host's job. The core ships no replay runner (roadmap R6).
+- Re-running the workflow and re-judging is the host's job. The core ships no replay runner. Diagnose and replay stay cut (PRD Appendix B).
 
 ## 5. Determinism strategy
 
@@ -172,7 +173,7 @@ Known gap: `AgentCrash` assigns `run_id` from `uuid4`, so SDK runs are not conte
 | JSONL traces (ADR-002) | Greppable, diffable, appendable, no database. |
 | JSON Schema for `policy/v1` and `policy_patch/v1` | Bundled in `src/agentcrash/schemas/`. Gates any model-proposed change. |
 | stdlib `HTTPServer` for `serve` | Zero dependencies for loopback use. FastAPI is an optional extra and imported lazily. |
-| In-memory control-plane store | Enough for local Lab and tests. Persistence is not implemented. |
+| SQLite WAL control-plane store | Default for `serve`. File is `AGENTCRASH_DB_PATH` or `agentcrash.db`. `AGENTCRASH_STORAGE=memory` is the process-local backend. Postgres is selected by `AGENTCRASH_DB_URL`. |
 
 ## 7. Deployment
 
@@ -189,7 +190,7 @@ Known gap: `AgentCrash` assigns `run_id` from `uuid4`, so SDK runs are not conte
 | Virtual clock instead of wall clock | ADR-003 |
 | Policy-file-only patches | ADR-004 |
 | Domain-free core, host-named boundaries | ADR-009 |
-| Observe-and-inject SDK; host owns the loop | `docs/architecture-decoupling.md` |
+| Observe-and-inject SDK; host owns the loop | ADR-009. `docs/architecture-decoupling.md` is not in this tree |
 
 ## 9. Observability and failure handling
 
@@ -204,32 +205,16 @@ Known gap: `AgentCrash` assigns `run_id` from `uuid4`, so SDK runs are not conte
 
 ## 10. Measured performance (NFR-PERF-01)
 
-Source: `bench/run_overhead.py`, `docs/phase7-evidence/bench.json` (30 runs, 12 steps, 2 ms stub step).
+The budget and the measured numbers live only in doc 12. This design doc does not copy them. The workload is the manual SDK path (`run`, `step`, `maybe_fault`, `record_tool`), not the PRD decorator path. Command: `python bench\run_overhead.py`. Evidence file: `docs/phase7-evidence/bench.json`.
 
-| Metric | Measured | Target |
-|---|---|---|
-| Per-run overhead vs bare loop | 5.7% (25.402 ms vs 24.031 ms median) | <= 10% |
-| Overhead per step | ~114 us | n/a |
-| SDK cost per event | ~14 us | n/a |
-| Tracer cost per event | ~31 us | <= 60 us |
-| 100-step trace size | 37,797 bytes | <= 2 MB |
+## 11. What the design does not include yet
 
-## 11. Roadmap mapping
-
-| Item | Design impact |
-|---|---|
-| R1 Framework adapters | Thin wrappers over `RunContext`; core stays framework-neutral. |
-| R2 Fault catalog v2 | New entries in `FAULT_CATALOG` plus SDK handling. |
-| R3 Invariant library v2 | New verifiers registered through `_registry.py`. |
-| R4 Reliability metrics | Extends `reliability_summary` and Lab. |
-| R5 Standard traces | Export/import mapping from the v1 event schema. |
-| R6 Diagnose and replay, generic | Host-supplied runner called by core helpers; model still patch-only. |
-| R7 Release hygiene | Packaging, docs and CI before the 0.3.0 upload. |
+Decorator, MCP proxy, HTTP interceptor, JUnit, baseline gating, and `bundle` / `verify` are specified in the PRD and are not components in the diagrams above. The old R1–R7 map is historical; doc 15 section 3 is the disposition. Do not add an adapter package or a diagnose command from this section.
 
 ## 12. Open questions
 
-| # | Question | Owner | Resolves by |
+| # | Question | Owner | Status |
 |---|---|---|---|
-| 1 | Unify the two hash-chain formats (SDK `sha256("<prev>:<json>")` vs `TraceWriter` `sha256(line)`) or document both permanently | CTO | R5 |
-| 2 | Persistent control-plane store (current store is in-memory) | CTO | After R4 |
-| 3 | Make `check` accept SDK-event and `TraceWriter` envelopes under one invariant set (today `FreshWriteOnly` and `NoLostUpdate` read the envelope, `DuplicateMutatingEffect` reads SDK events) | CTO | R3 |
+| 1 | Unify the two hash-chain formats (SDK `sha256("<prev>:<json>")` vs `TraceWriter` `sha256(line)`) or document both permanently | Tech lead | Open. 0.4.0 kept both and dispatches verifiers by trace schema. Not closed by span export |
+| 2 | Persistent control-plane store | Tech lead | Closed in 0.4.0. Default is SQLite WAL. `memory` and Postgres remain selectable |
+| 3 | One invariant set for SDK events and `TraceWriter` envelopes | Tech lead | Closed for the built-ins that doc 03 names (`fresh_write_only`, `no_lost_update` read both) |

@@ -1,13 +1,11 @@
 # 12 — Non-Functional Requirements (NFRs)
 
-**Status:** Current for `agentcrash-core` 0.3.0 · **Owner:** Founder (scope sign-off) · **Milestone scheme:** M0–M3 (ADR-006)
+**Status:** Current for `agentcrash-core` 0.4.0 · **Owner:** Founder (scope sign-off)
+**This file is the only statement of the overhead budget and the measured number.** Doc 02 cites it and does not restate a second figure. [`docs/PRD.md`](../PRD.md) uses the same 10% budget for the future decorator path. That path is not measured, because `@ac.tool` does not exist yet.
 
-> ADLC lens: these targets keep a laptop-run, zero-infrastructure library honest. Every NFR
+> ADLC lens: these targets keep a laptop-run library honest. Every NFR
 > names a metric, a target, the workload it holds under and a verification command or test.
-> An NFR with no way to verify it is not listed. "Gap" marks a target that is enforced by
-> hand or not yet by an automated test; the gap and its roadmap item are in §8. Traceability
-> to functional requirements in [03](03-requirements-and-srs.md) is explicit. No day-wise
-> timeline is used; NFRs gate milestones.
+> An NFR with no way to verify it is not listed. No day-wise timeline.
 
 ## 1. Determinism and reproducibility
 
@@ -35,7 +33,7 @@ Absolute per-event costs do not depend on the 2 ms assumption.
 
 | ID | Metric | Target | Measured (`bench.json`) | Workload / conditions | Verification | Priority |
 |---|---|---|---|---|---|---|
-| NFR-PERF-01 | SDK overhead vs bare loop, relative | Median instrumented run ≤ 10% slower than median bare run | 5.7% (`overhead_ratio` 0.057; 25.402 ms vs 24.031 ms) | 12 steps, 2 ms stub step, 30 interleaved runs, medians | `python bench\run_overhead.py` (`overhead_pass`). Covers FR-01, FR-19 | P0 |
+| NFR-PERF-01 | SDK overhead vs bare loop, relative | Median instrumented run ≤ 10% slower than median bare run | 5.7% (`overhead_ratio` 0.057; 25.402 ms vs 24.031 ms) on the **manual SDK path only** | 12 steps, 2 ms stub step, 30 interleaved runs, medians. Path is `run`, `step`, `maybe_fault`, `record_tool`. Not the PRD decorator path | `python bench\run_overhead.py` (`overhead_pass`). Covers FR-01, FR-19 | P0 |
 | NFR-PERF-02 | Trace size | A 100-step trace ≤ 2 MiB (2,097,152 bytes) | 37,797 bytes (`hundred_step_bytes`), about 380 bytes per event | 100 `TraceWriter` events with a small `args`/`detail` payload | `python bench\run_overhead.py` (`trace_size_pass`). Covers FR-20 | P0 |
 | NFR-PERF-03 | Tracer cost per event | `TraceWriter` ≤ 60 µs per event, flushed per line | 30.7 µs | 2000 events, best of 5 | `python bench\run_overhead.py` (`tracer_pass`) | P0 |
 | NFR-PERF-04 | SDK cost per event (absolute) | Reported, not gated | 14.0 µs per event; 114.2 µs added per step (`overhead_us_per_step`) | 2000 `record_tool` events, best of 5 | `bench.json` | P1 |
@@ -91,13 +89,14 @@ excluded from every budget; only harness time counts. Removed in 0.3.0: the old
 | NFR-MNT-02 | Code hygiene | ruff clean, black clean (line length 100) | Whole repo | CI steps `ruff check .` and `black --check .` | P1 |
 | NFR-MNT-03 | New invariants are additive | A host adds an invariant by registering a `Verifier`; no core file changes | Plugin loaded with `check --plugin` | `register_verifier` API; `tests/test_second_app.py` shows a second app integrating with no core edits | P1 |
 
-Security note: the hash chain is an integrity signal against accidental loss or reordering.
-It is not tamper resistance, and the control-plane store is in memory with no persistence.
+Security note: the hash chain detects accidental loss or reordering. Optional HMAC detects a casual edit when the reader has the key. Neither is third-party provenance. The control-plane default store is SQLite WAL, not an in-memory-only process. `AGENTCRASH_STORAGE=memory` is the process-local backend.
 
 ## 8. Prioritization, gaps and cost ceiling
 
-Gating set for a 0.3.0 release (R7): NFR-DET-01…03, NFR-PERF-01…03, NFR-REL-01…04,
+Gating set for the 0.4.0 baseline: NFR-DET-01…03, NFR-PERF-01…03, NFR-REL-01…04,
 NFR-PORT-01…03, NFR-OBS-01/02, NFR-USE-01, NFR-SEC-01…04, NFR-MNT-01.
+
+PRD section 8 adds targets that are not NFRs until the code exists: median time to first verdict under 15 minutes (hypothesis, section 6 sessions), 0 host lines for MCP or HTTP, at most 3 rule lines when HTTP defaults do not fit, under 10 lines for an in-process tool, claims block on 100% of built-ins, any single-byte trace change fails `verify`. The 10% overhead row above is the same budget as the PRD's decorator-path row. Do not publish 5.7% as a decorator measurement.
 
 Known gaps: none among the listed NFRs. NFR-DET-02, NFR-REL-05, NFR-REL-06, NFR-OBS-03 and
 the PII scan in NFR-SEC-01 are now automated in `tests/test_gaps.py`. Not listed because they

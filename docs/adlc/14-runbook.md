@@ -1,22 +1,22 @@
 # 14 - Runbook (Demo and Operator Guide)
 
-**Status:** Revised for 0.3.0 · **Owner:** Tech lead (demo captain) · **Milestone:** M0 Baseline
-**Lens:** ADLC startup runbook: one page to prepare, one loop to demo, one table to
-survive surprises. No day-wise timeline; readiness is gated by rehearsal count.
+**Status:** Aligned to the PRD · **Owner:** Tech lead · **Baseline:** `agentcrash-core` 0.4.0
+**Lens:** One page to prepare, one loop to demo, one table to survive surprises. No day-wise timeline.
 
 ## 1. Service overview
 
 | Item | Value |
 |---|---|
-| Product | `agentcrash-core` 0.3.0 (import `agentcrash`), chaos engineering for tool-using agents |
+| Product | `agentcrash-core` 0.4.0 (import `agentcrash`). Deterministic proof on the tool path. Chaos injection is the technique, not the headline |
 | CLI | `check` and `serve` only; run as `python -m agentcrash` |
 | Runtime | Python 3.11+, Windows PowerShell, `uv`-managed venv at `.venv` |
 | Model | None needed. The demo loop, `check`, and the test suite are offline |
 | Evidence | Trace file written by the host script (`run.jsonl` in the guide); verdict reports under `reports\` |
-| Control plane | `python -m agentcrash serve` (Lab UI + `/v1` API), loopback only by default |
+| Control plane | `python -m agentcrash serve` (Lab UI + `/v1` API), loopback only by default. Store is SQLite WAL (`agentcrash.db`) unless `AGENTCRASH_STORAGE=memory` |
 | Demo scenario | Checkout example from `docs/setup.md` section 3: `timeout_after_commit` on `payments.charge`, then a blind retry |
-| Logs | Console output, `reports\*.verdict.json`, and the trace file |
-| Escalation | Tech lead (demo captain), then whoever owns the touched module (section 10) |
+| Logs | Console output, `reports\*.verdict.json`, the trace file, and `agentcrash.db` if `serve` was used |
+| Not in this demo | MCP proxy, HTTP interceptor, `bundle`, `verify`. Those are PRD work and are not installed |
+| Escalation | Tech lead, then whoever owns the touched module (section 10) |
 
 ## 2. Setup (once per machine; rehearse twice before a demo)
 
@@ -30,7 +30,7 @@ uv pip install -e ".[dev]"
 .\.venv\Scripts\python -m pytest -q
 
 # 3. Confirm the CLI
-.\.venv\Scripts\python -m agentcrash --version      # agentcrash 0.3.0
+.\.venv\Scripts\python -m agentcrash --version      # agentcrash 0.4.0
 ```
 
 No key or token is required. Use `.\.venv\Scripts\python -m agentcrash ...` for every
@@ -208,7 +208,7 @@ re-tag the previous green commit and cut a patch release (doc 13, section 8).
 | Product lead | Story, scope | Scope question from the audience |
 
 Removed in 0.3.0 (ADR-009): the scenario runner, `diagnose` and `replay` commands, and
-the live-model demo. Host-supplied diagnose and replay return as roadmap item R6.
+the live-model demo. They are not coming back as core commands unless a user asks
+(PRD Appendix B).
 
-**Open Question (owner: tech lead):** hosted shareable demo versus local-only. Until
-decided, local-only is the supported path.
+**Supported path:** local-only. There is no hosted demo. A hosted service is a PRD non-goal.

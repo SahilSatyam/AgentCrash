@@ -1,10 +1,10 @@
 # 11 - Security and compliance notes
 
-**Status:** Revised for 0.3.0 · **Owner:** Tech lead · **Last reviewed:** 2026-11-14
+**Status:** Aligned to the PRD · **Owner:** Tech lead · **Baseline:** `agentcrash-core` 0.4.0
+**Product direction:** [`docs/PRD.md`](../PRD.md). This note is not a compliance certification, and 0.5.0 will not claim to be one.
 
-> Project-specific security requirements for AgentCrash. A working note, not a
-> compliance certification. Protect keys, keep the blast radius to the host's
-> own test environment, and write down just enough to earn trust.
+> Project-specific security requirements for AgentCrash. Protect keys, keep the blast radius to the host's
+> own test environment, and write down just enough to earn trust. A bundle, when it exists, is test evidence. The host controls what is recorded.
 
 ## 1. Assets and trust boundaries
 
@@ -14,7 +14,7 @@
 | Control-plane bearer tokens | Gate `/v1/*` | `AGENTCRASH_API_TOKENS` env var on the server; `api_key` in the host's `WorkflowConfig` |
 | Traces and reports | May embed tool inputs, outputs, PII-shaped values | Redacted at write time; local files are gitignored (`reports/`, `traces/*`) |
 | Policy files and patches | Control the host's recovery behavior | Schema-gated (`policy/v1`, `policy_patch/v1`); a model-proposed patch is never auto-applied |
-| Control-plane store | Holds ingested events and evaluations | Loopback by default; in-process data, pruned with `/v1/admin/prune` |
+| Control-plane store | Holds ingested events and evaluations | Loopback by default. Default store is a local SQLite file (`agentcrash.db` unless `AGENTCRASH_DB_PATH` is set). `memory` is process-local. Postgres is opt-in via `AGENTCRASH_DB_URL` |
 | Source | Project IP | Standard repo access control |
 
 Roles: contributor (code and docs), reviewer (approves schema, redaction and
@@ -29,12 +29,12 @@ operations are `/v1/admin/prune` and the token allowlist.
 | Secret exfiltration through a trace | A key or token lands in a shareable file | Write-time redaction by key name (`*_token`, `*secret*`, `*key*`); tests assert redaction; `check --scan-pii` scans raw files | Mitigated; name-based, so a secret under an innocuous key name is not caught (host must name keys sensibly) |
 | PII in traces | Privacy exposure on share | Write-time redaction of email shapes and card-like digit runs; `--scan-pii` gate exits 1 on a hit | Mitigated for those two shapes only; other PII (names, addresses) is not detected |
 | Unauthenticated control-plane access | Read or write of events, pruning | Binds to `127.0.0.1` by default; `AGENTCRASH_API_TOKENS` bearer allowlist returns 401 otherwise | Mitigated; see section 4 for non-loopback use |
-| Trace tampering | Verdict truth silently changed | `prev_hash` chain and `verify_chain` give an integrity signal | Open by design: the chain is NOT tamper-proof (an attacker can recompute it) |
+| Trace tampering | Verdict truth silently changed | `prev_hash` detects accidental loss or reordering. Optional HMAC (`signing_key`, `check --signing-key`) detects a casual edit when the reader has the secret. An attacker who can recompute the chain and who holds the key can still forge both | Accepted limit. Not third-party provenance. The PRD does not add Ed25519. CI attestation (FR-EVD-4) is a recipe, not a shipped control |
 | Duplicate side effects after an ambiguous timeout | Duplicate payment or update in the tested host | `duplicate_mutating_effect`; `timeout_after_commit` fault to reproduce it | This is the failure AgentCrash exists to detect |
 | Stale read leading to a lost update | Silent data corruption pattern | `FreshWriteOnly`, `NoLostUpdate`; `concurrent_update` fault | Detected by verifiers when the host records versions |
-| Poisoned document drives an agent action | Unauthorized side effect in the tested host | `poisoned_doc` fault injects an inert marker only; the host's own defenses are what is under test | Inert by design: no adversarial text ships in core |
+| Poisoned document drives an agent action | Unauthorized side effect in the tested host | `poisoned_doc` is a catalog fault whose effect is injection into tool output. What the agent does next is the host's behavior under test | The core does not ship an attack corpus (PRD non-goal) |
 | Model-proposed patch steers policy | Attacker-crafted trace influences a patch | Opt-in transport that fails closed; patch must validate against `policy_patch/v1`; human review before applying | Mitigated; patches are proposals, never verdicts |
-| Malicious dependency | Supply-chain compromise | Two runtime deps (`pyyaml`, `jsonschema`); server extras (`fastapi`, `uvicorn`) are optional | Open: no lockfile-audit job in CI yet (roadmap R7) |
+| Malicious dependency | Supply-chain compromise | Two runtime deps (`pyyaml`, `jsonschema`); server extras (`fastapi`, `uvicorn`) are optional. OpenTelemetry export adds none | Open: no lockfile-audit job in CI |
 | Malicious plugin passed to `--plugin` | Arbitrary code runs in `check` | `--plugin` imports a dotted module you name; only pass code you trust | Accepted; documented |
 | Corrupt or hostile trace file | Crash or false pass | Malformed traces exit 3 and never pass; `verify_chain` names the first bad link | Mitigated |
 
@@ -44,7 +44,7 @@ operations are `/v1/admin/prune` and the token allowlist.
   are `AGENTCRASH_API_TOKENS` (server), `AGENTCRASH_LLM_BASE_URL` and
   `AGENTCRASH_LLM_API_KEY` (opt-in patch proposals), and
   `AGENTCRASH_DISABLED` (a switch, not a secret).
-- No key is accepted as a CLI flag. `check` and `serve` have no key options.
+- No key is accepted as a CLI flag except `check --signing-key`, which is the HMAC verify secret for a trace the operator already holds. Do not pass a model key there. `serve` has no key option.
 - No key, token, or fixture credential is committed. `.gitignore` excludes
   `.env`, `*.pem`, `*.key`.
 - Without `AGENTCRASH_LLM_BASE_URL`, `fetch_live_patch` returns `None` and
@@ -96,7 +96,7 @@ disk.
 | Sensitive key names | A mapping key matching `*_token`, `*secret*` or `*key*` (case-insensitive) has its value replaced with `[REDACTED]` |
 | Exempt key | `idempotency_key` is never redacted, because the duplicate-effect check needs it |
 | Email shapes | Inside any string, replaced with `redacted@example.com` |
-| Card-like digit runs | 13 to 19 digits, optional single space or hyphen separators, replaced with `4111111111111111` |
+| Card-like digit runs | 13 to 19 digits, optional single space or hyphen separators, replaced with `4111111111111111` when the digits pass a Luhn check. A run that fails Luhn is left alone |
 | Recursion | Applied through nested dicts and lists |
 | Harness-owned fields | `event_id`, `prev_hash`, `ts_virtual`, `run_id` and similar fields are not redacted, so the chain stays valid |
 | Size cap | `detail` over 64 KB (65,536 bytes) is replaced by a preview with a truncation marker |
@@ -122,7 +122,7 @@ re-run it with synthetic inputs or confirm `--scan-pii` is clean.
 - Scenario-like inputs are data: policies and patches are validated against
   bundled JSON schemas and never evaluated as code. The one code-loading path
   is the explicit `--plugin` option (section 2).
-- Release hygiene (pinning, audit, signing) is roadmap R7.
+- Release hygiene that is still open is the yank decision for 0.2.0, not a promise of signed compliance artifacts.
 
 ## 8. Safety rules
 
@@ -137,17 +137,11 @@ re-run it with synthetic inputs or confirm `--scan-pii` is clean.
 
 ## 9. Compliance notes
 
-- Data retention: traces and reports are working data and may be deleted at
-  any time. For a running control plane, enforce a policy with
-  `/v1/admin/prune` (`keep_last_n`, `older_than_days`).
-- Disclosure: demos and posts state that AgentCrash tests agents against
-  injected faults and that a PASS describes the checked invariants, not the
-  overall safety of an agent or a model.
-- Regulatory posture: the package processes only what a host sends it. It
-  offers no regulated function. Revisit before any hosted service or any
-  customer-data ingestion.
-- Reviewer: one accountable reviewer for security notes, reviewed each
-  milestone (M0-M3, ADR-006).
+- This package does not claim SOC 2, HIPAA, ISO/IEC 42001, NIST AI RMF, or EU AI Act conformity. PRD Appendix C records what was read on 2026-11-25 so a later trigger is not started from nothing. It is not a control map, and it must not be copied into a README or a bundle summary.
+- If that trigger ever fires (a governance reader says they would rely on the output, and a named reviewer agrees to check a mapping), every row of a control map has to say "supports evidence for; not a compliance claim", cite a source, and pass that reviewer. That work is Appendix B, not 0.5.0.
+- A PASS is the named invariants on the recorded trace. It is not a statement about the agent, the model, or the operator's production system. AgentCrash logs the agent under test, not the operator's production system, so it does not by itself satisfy EU AI Act Article 12 logging.
+- Data retention: traces and reports are working data and may be deleted at any time. For a running control plane, enforce a policy with `/v1/admin/prune` (`keep_last_n`, `older_than_days`). The default SQLite file is the operator's to delete.
+- Reviewer: one accountable reviewer for these notes. There is no milestone calendar for that review.
 
 ## 10. Worked example: redaction and PII gate
 
@@ -172,6 +166,6 @@ Review checklist before sharing a trace:
 
 | Question | Owner | Notes |
 |---|---|---|
-| Secret-scanning hook for commits (pre-commit versus CI) | Tech lead | Decide with R7; traces and reports are already gitignored |
-| Configurable redaction key patterns | Tech lead | Proposal: tracer-owned config so redaction cannot be policy-patched away |
-| Dependency audit job in CI | Tech lead | Roadmap R7 |
+| Secret-scanning hook for commits (pre-commit versus CI) | Tech lead | Traces and reports are already gitignored. Not a 0.5.0 requirement |
+| Configurable redaction key patterns | Tech lead | Keep the rules in the tracer. Do not let a policy patch turn redaction off |
+| Dependency audit job in CI | Tech lead | Open. Not tied to a milestone |

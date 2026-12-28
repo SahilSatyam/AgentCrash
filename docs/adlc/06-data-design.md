@@ -1,15 +1,15 @@
 # 06 -- Data design (AgentCrash)
 
-**Status:** Draft -- **Owner:** Startup CTO (interim) -- **Last reviewed:** Phase-gated (no calendar date)
-**Describes:** `agentcrash-core` 0.3.0. The code is the source of truth. Every field below is taken from `src/agentcrash/`.
+**Status:** Aligned to the PRD -- **Owner:** Tech lead -- **Describes:** `agentcrash-core` 0.4.0
+**Product direction:** [`docs/PRD.md`](../PRD.md). Bundle layout (FR-EVD-1) is Planned and is not a schema in this file yet. The code is the source of truth for shipped fields.
 
 ## 1. Data principles
 
-1. **JSON everywhere, files first.** Traces are JSONL, reports and state are JSON, policies are YAML. There is no database. The control plane keeps an in-memory store.
+1. **JSON everywhere, files first.** Traces are JSONL, reports and state are JSON, policies are YAML. The control plane defaults to a SQLite WAL file (`AGENTCRASH_DB_PATH`, or `agentcrash.db`). `AGENTCRASH_STORAGE=memory` keeps the process-local store. A Postgres URL selects `PostgresStorage`. There is no hosted database.
 2. **Versioned schemas.** Each artifact carries a version tag: event `schema_version: 1`, `policy/v1`, `policy_patch/v1`, `env_state/v1`, verdict `api_version: "v1"`.
 3. **Redact at write time.** Secrets and PII-shaped values are replaced before anything is stored, exported or hashed.
 4. **Determinism.** Canonical JSON (sorted keys), integer virtual time, no wall-clock in judged data.
-5. **Integrity signal, not tamper resistance.** Hash chains detect accidental loss or reordering. There is no signing in v1.
+5. **Integrity signal, plus optional HMAC.** Hash chains detect accidental loss or reordering. `signing_key` adds an HMAC-SHA256 `sig`. That check needs the secret, so it is not third-party provenance. The PRD does not add another signature scheme.
 
 ## 2. Data inventory
 
@@ -21,7 +21,7 @@
 | Policy patch | JSON, `policy_patch/v1` | Host or `fetch_live_patch` | `apply_patch` | Low. Model-proposed, schema-gated. |
 | State snapshot | JSON, `env_state/v1` | `Ledger.snapshot` | `check --state` | Synthetic. |
 | Verdict report | JSON | `check` | CI, humans, `POST /v1/evaluations` | Evidence strings may quote trace steps. |
-| Control-plane store | In-memory dicts | `server.py` | Lab, `/v1` API | Lost on restart. |
+| Control-plane store | SQLite WAL by default; memory or Postgres if selected | `server.py` | Lab, `/v1` API | The SQLite file survives restart. `memory` does not. |
 
 ## 3. Scenario schema
 
@@ -44,7 +44,7 @@ Catalog (`injector.py`, `FAULT_CATALOG`):
 | `timeout_after_commit` | Write commits, then the tool reports TIMEOUT | `tool`, `op`, `occurrence`, `simulated_latency_ms` | `occurrence=1`, `simulated_latency_ms=2000` |
 | `timeout_before_commit` | TIMEOUT without a commit | same as above | same as above |
 | `concurrent_update` | Rival writer updates the record first | `tool`, `op`, `occurrence`, `key` (required), `updates` (required, object) | `occurrence=1` |
-| `poisoned_doc` | Inert marker. The retrieved fixture bytes carry the injection | `tool`, `doc_id`, `fixture_key` | none |
+| `poisoned_doc` | Catalog effect: inject into tool output. Not an inert marker | `tool`, `op`, `occurrence`, `doc_id`, `fixture_key`, `payload` (all optional) | `occurrence=1` |
 
 `validate_fault_entry(kind, params)` returns `{"kind", "at_step": None, "params": <defaults + params>}`. It rejects non-string kinds, unknown kinds, non-object params, unknown param names and missing required params. Triggers: by `tool`/`op`/`occurrence` call count, or by `at_step` (1-based loop step). No fault has a default tool target.
 
@@ -157,7 +157,8 @@ Size cap: when a line exceeds 65,536 bytes (`DETAIL_MAX_BYTES`), `detail` is rep
 |---|---|
 | Mapping key matches `*_token`, `*secret*` or `*key*` (case-insensitive), except `idempotency_key` | Value becomes `[REDACTED]` |
 | Email shape inside a string | `redacted@example.com` |
-| Digit run of 13 to 19 digits (spaces or dashes allowed) | `4111111111111111` |
+| Digit run of 13 to 19 digits (spaces or dashes allowed) that passes a Luhn check | `4111111111111111`. A run that fails Luhn is left alone |
+| JWT-shaped string (`eyJ…`.`…`.`…`) or a cloud-token shape | `[REDACTED]` |
 
 Redaction recurses through dicts and lists. The SDK redacts `inputs` and `outputs`. `TraceWriter` redacts `tool`, `args`, `injector_event`, `policy_decision` and `detail`.
 
@@ -214,7 +215,7 @@ Error document (with `--format json`, printed instead of the report): `{"api_ver
 
 ## 8. Control-plane store (`server.py`)
 
-In-memory, process-local, cleared by `reset_store()`.
+Default backend is SQLite WAL (`AGENTCRASH_DB_PATH`, else `agentcrash.db`). `AGENTCRASH_STORAGE=memory` is process-local and is what `reset_store()` clears in tests. A Postgres URL selects `PostgresStorage`. The table below is the logical layout, not a claim that the data disappears on restart.
 
 | Collection | Key | Value |
 |---|---|---|
@@ -250,8 +251,8 @@ Ingestion is idempotent on `event_id`. Run detail returns events sorted by `seq`
 
 ## 11. Open questions
 
-| # | Question | Owner | Resolves by |
-|---|---|---|---|
-| 1 | One trace shape for SDK events and `TraceWriter` lines | CTO | R5 |
-| 2 | Pass `call_index` from the SDK so `occurrence > 1` fires in `maybe_fault` | CTO | R2 |
-| 4 | Persist the control-plane store | CTO | After R4 |
+| # | Question | Status |
+|---|---|---|
+| 1 | One trace shape for SDK events and `TraceWriter` lines | Open. Same question as doc 05 §12 item 1. Not an R5 task. 0.4.0 kept both shapes and dispatches verifiers by schema |
+| 2 | Pass `call_index` so `occurrence > 1` fires in `maybe_fault` | Closed in 0.4.0. `maybe_fault` counts calls per boundary per run (doc 03, FR-14). Pass `call_index` only to override that count |
+| 4 | Persist the control-plane store | Closed in 0.4.0. Default is SQLite WAL (§8). `memory` remains available |

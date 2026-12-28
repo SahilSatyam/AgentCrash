@@ -1,12 +1,11 @@
 # 04 — Glossary and Domain Model
 
-**Status:** Current for `agentcrash-core` 0.3.0 · **Owner:** Founder (scope sign-off) · **Milestone scheme:** M0–M3 (ADR-006)
+**Status:** Current for `agentcrash-core` 0.4.0, with **Planned** terms for the PRD · **Owner:** Founder (scope sign-off)
+**Product direction:** [`docs/PRD.md`](../PRD.md). Do not implement Planned terms until the owner replies `go`.
 
-> ADLC lens: one shared vocabulary so the team, its prompts, its code and its docs never mean
-> different things by the same word. Terms below use the names in `src/agentcrash/`. Every
-> requirement in [03](03-requirements-and-srs.md) and every target in
-> [12](12-non-functional-requirements.md) uses them as defined here. Progress is gated by
-> milestone exit criteria, never by calendar days.
+> ADLC lens: one shared vocabulary. Terms below use the names in `src/agentcrash/` unless the row says **Planned**.
+> Positioning sentence, used in every doc: deterministic proof on the tool path, no model in the verdict.
+> "Chaos engineering" is a technique and a search keyword, not the headline.
 
 ## 1. Glossary
 
@@ -21,7 +20,7 @@ The core is domain-free (ADR-009), so every example uses neutral tools: `payment
 | 3 | Agent under test | The tool-using workflow whose reliability is measured. Part of the host, not of AgentCrash. | A function decorated with `@ac.workflow("checkout")`. |
 | 4 | Workflow | One host function or loop instrumented as a run. Named by the `name` passed to `ac.run(name)` or `@ac.workflow(name)`; stored as `workflow` on every event. | `workflow="checkout"`. |
 | 5 | SDK | The in-process instrumentation library: `AgentCrash` plus `WorkflowConfig`. Observes, injects, exports; never raises into host code. | `agentcrash.sdk`. |
-| 6 | `WorkflowConfig` | Host-supplied SDK settings: `project`, `environment`, `fault_injection`, `enabled`, `endpoint`, `api_key`, `max_queue`, `seed`. | `WorkflowConfig(project="p1", fault_injection=True, seed=7)`. |
+| 6 | `WorkflowConfig` | Host-supplied SDK settings: `project`, `environment`, `fault_injection`, `enabled`, `endpoint`, `api_key`, `max_queue`, `seed`, `signing_key`. | `WorkflowConfig(project="p1", fault_injection=True, seed=7)`. |
 | 7 | Project | The name that groups runs on the control plane. Registered with `POST /v1/projects`; set via `WorkflowConfig.project`. | `project="checkout-agent"`. |
 | 8 | Run | One execution of a workflow. Identified by `run_id` (`run_<12 hex>` from the SDK). Opened with `ac.run(name)`; `RunContext` is its handle. | `RunContext.run_id`, `ac.trace(run_id)`. |
 | 9 | Step | A named phase inside a run, opened with `run.step(name)`. Emits `step_start` and `step_end`. Invariants such as `required_step:<name>` match on step name. | `run.step("charge")`. |
@@ -31,8 +30,8 @@ The core is domain-free (ADR-009), so every example uses neutral tools: `payment
 | 13 | Event `kind` | What an event records: `run_start`, `step_start`, `tool`, `fault`, `result`, `step_end`, `run_end`. | `kind="tool"`. |
 | 14 | `event_id` | Idempotency key for ingestion: `evt_<run_id>_<seq:04d>` in the SDK. The server dedupes on it. | `evt_run_ab12cd34ef56_0003`. |
 | 15 | `seq` | Positive integer ordering of events, assigned under a lock, starting at 1 for each run (one counter per `RunContext`). | `seq=3`. |
-| 16 | `prev_hash` | SDK hash-chain link: `sha256(prev_hash + ":" + canonical_json(event))`, starting at `GENESIS`. An integrity signal against accidental loss or reordering. Not tamper-proof; there is no signing in v1. | `event["prev_hash"]`. |
-| 17 | Hash chain | The linked `prev_hash` values over a trace. SDK chains use the rule above; `TraceWriter` chains use `sha256` of the previous canonical line. `verify_chain(path)` checks the latter and names the first bad event. | `tracer.verify_chain`. |
+| 16 | `prev_hash` | SDK hash-chain link: `sha256(prev_hash + ":" + canonical_json(event))`, starting at `GENESIS`. Detects accidental loss or reordering. Not third-party provenance. | `event["prev_hash"]`. |
+| 17 | Hash chain | The linked `prev_hash` values over a trace. SDK chains use the rule above; `TraceWriter` chains use `sha256` of the previous canonical line. Optional HMAC (`sig`) is a separate check and needs the signing key. | `verify_sdk_chain`, `check --verify-chain`, `check --signing-key`. |
 | 18 | Trace | The ordered events of a run. In memory: `ac.trace(run_id)`. On disk: a JSONL file, one event per line, which `agentcrash check --trace` reads. | `run.jsonl`. |
 | 19 | `TraceWriter` | Standalone JSONL writer for host-produced traces. Envelope fields: `event_id, prev_hash, ts_virtual, run_id, scenario, step, tool, args, outcome, latency, injector_event, policy_decision, detail`; sorted keys; gapless ids; monotonic `ts_virtual`; 64 KB `detail` cap. | `tracer.TraceWriter`. |
 | 20 | `ts_virtual` | Host-controlled virtual timestamp in integer ms, monotonic within a trace. Never wall-clock. | `latency` advances it in `TraceWriter`. |
@@ -42,14 +41,14 @@ The core is domain-free (ADR-009), so every example uses neutral tools: `payment
 | 24 | `timeout_after_commit` | Ambiguous timeout. The write commits, then the tool reports TIMEOUT, so the agent cannot tell whether it happened. A blind retry duplicates the side effect. | Catalog kind. |
 | 25 | `timeout_before_commit` | Clean timeout. TIMEOUT is reported and nothing commits. Retrying is safe, but blind retries waste work. | Catalog kind. |
 | 26 | `concurrent_update` | A rival writer lands first. Requires `key` and `updates`; a blind write loses the rival's fields. | Catalog kind; `validate_fault_entry` refuses it without both params. |
-| 27 | `poisoned_doc` | Inert marker for an injected instruction inside a fixture document. The fixture bytes carry the injection; the kind itself changes nothing at run time. | Catalog kind with `inline_supported: false`. |
+| 27 | `poisoned_doc` | Fault whose catalog effect is injection into tool output. Not an inert marker. | Catalog kind. |
 | 28 | Trigger | The rule that decides when a fault fires. SDK: `occurrence` (Nth call of a boundary within a run). `FaultSchedule`: `tool` / `op` / `occurrence` (Nth matching call), or `at_step` (1-based loop step). Call-count triggers are preferred. | `FaultSchedule.fault_for_call`, `FaultPolicy.should_fire`. |
 | 29 | `FaultPolicy` / `FaultSchedule` | `FaultPolicy` is the SDK's boundary-to-descriptor map set by `configure_faults`. `FaultSchedule` is the declarative schedule that refuses unknown kinds (`UnknownFaultError`). Distinct from a recovery Policy (term 40). | `sdk.FaultPolicy`, `injector.FaultSchedule`. |
 | 30 | Fault injection flag | `WorkflowConfig.fault_injection`. Faults fire only when it is true and the SDK is enabled. | Default `False`. |
 | 31 | Disabled mode | `AGENTCRASH_DISABLED=1` or `enabled=False`. Every SDK call is a no-op passthrough. | `AgentCrash._active()`. |
 | 32 | Export queue | Bounded in-memory buffer (`max_queue`, default 1000). Drops the oldest event when full and counts drops. Batches of 50 flush to `{endpoint}/v1/events`; failures are counted and never raised. | `sdk._Exporter`, `exporter.dropped`, `exporter.failed`. |
 | 33 | At-least-once delivery | The SDK may send an event more than once; the server stores each `event_id` once. | `ingest_events` returns `accepted` / `duplicate` / `invalid`. |
-| 34 | Redaction | Write-time masking of caller-supplied fields. Keys matching `*_token`, `*secret*`, `*key*` (except `idempotency_key`) become `[REDACTED]`; emails become `redacted@example.com`; card-like digit runs become `4111111111111111`. Harness-owned fields are never redacted. | `tracer.redact`. |
+| 34 | Redaction | Write-time masking. Keys matching `*_token`, `*secret*`, `*key*` (except `idempotency_key`) become `[REDACTED]`; emails become `redacted@example.com`; card-like runs that pass Luhn become `4111111111111111`; JWT-shaped strings and cloud tokens become `[REDACTED]`. Harness-owned fields are never redacted. | `tracer.redact`. |
 | 35 | PII scan | Offline check that finds raw emails and card-like runs in a trace or state file. Redaction placeholders are exempt. Enabled by `check --scan-pii`; a hit exits 1. | `scan_pii.scan_files`. |
 | 36 | Invariant | A deterministic predicate over `(trace, state)` identified by a string id. Fails closed: bad input is an error, never a pass. | `duplicate_mutating_effect`, `required_step:<name>`, `fresh_write_only`, `no_lost_update`. |
 | 37 | Verifier | An object with `id` and `check(trace, state) -> Verdict`. Pure: no network, clock or model. Registered with `register_verifier`; hosts add their own through `check --plugin`. | `_registry.Verifier`, `RequiredStep`, `DuplicateMutatingEffect`, `FreshWriteOnly`, `NoLostUpdate`. |
@@ -60,7 +59,7 @@ The core is domain-free (ADR-009), so every example uses neutral tools: `payment
 | 42 | Live patch | The opt-in proposal path: `fetch_live_patch` asks any OpenAI-compatible `/chat/completions` endpoint when `AGENTCRASH_LLM_BASE_URL` is set. The model proposes only; the result must pass patch validation. | `policy.fetch_live_patch`. |
 | 43 | Ledger | Synthetic versioned key-value store used as a test double: records start at version 1, fresh writes bump it, stale writes commit but flag `version_conflict`. | `ledger.Ledger`, `ledger_hash`. |
 | 44 | Idempotency key | Client-generated token that makes a retried mutating call dedupe to one effect. Never redacted. | `args["idempotency_key"]`. |
-| 45 | Control plane | The `/v1` HTTP service that ingests events and serves runs, evaluations and reliability counts. In-memory store; stdlib loopback server, or the FastAPI app from `create_fastapi_app()`. | `server.serve()`, `agentcrash serve`. |
+| 45 | Control plane | The `/v1` HTTP service that ingests events and serves runs, evaluations and reliability counts. Default store is SQLite WAL. `AGENTCRASH_STORAGE=memory` or a Postgres URL selects the other backends. | `server.serve()`, `agentcrash serve`, `get_storage`. |
 | 46 | Lab | The static UI served by the control plane at `/` and `/lab`. | `src/agentcrash/lab/`. |
 | 47 | API token | Entry in `AGENTCRASH_API_TOKENS`. When the list is non-empty every `/v1/*` call needs `Authorization: Bearer <token>`; unset means loopback mode. | `_allowed_bearers()`. |
 | 48 | Retention (prune) | Control-plane cleanup: keep the last N runs and/or drop runs older than D days, per project. | `prune_runs`, `POST /v1/admin/prune`. |
@@ -68,8 +67,12 @@ The core is domain-free (ADR-009), so every example uses neutral tools: `payment
 | 50 | Plugin | A dotted module imported by `check --plugin` before judging, so it can register host invariants. | `--plugin my_agent.invariants`. |
 | 51 | Domain-free core | ADR-009 rule: no domain vocabulary or baked-in tool target in `src/`. Enforced by a guard test. | `tests/test_generic_core.py`. |
 | 52 | Determinism rule (ACR001) | Deterministic modules import no `time`, `datetime` or `random`. Enforced by an AST test. | `tests/test_acr001.py`. |
-| 53 | Milestone (M0–M3) | Repo-wide gate scheme from ADR-006. Future work maps to roadmap items R1–R7. | `docs/plans/2026-11-14-sota-roadmap.md`. |
-| 54 | Roadmap item (R1–R7) | R1 framework adapters, R2 fault catalog v2, R3 invariant library v2, R4 reliability metrics, R5 standard traces, R6 generic diagnose and replay, R7 release hygiene. | Roadmap §3. |
+| 53 | Milestone | Historical gates M0–M3 are ADR-006. Forward gates are PRD milestones V0–V3. Do not schedule 0.5.0 work on M1–M3. | [`docs/PRD.md`](../PRD.md) section 7. |
+| 54 | Roadmap item (R1–R7) | Historical ids. Disposition is in doc 15 section 3. The PRD wins where they conflict. | Doc 15. |
+| 55 | Claims block | **Planned** (FR-INV-4). Two sentences on every built-in invariant: "Proves" and "Does not prove". | Not in the registry yet. |
+| 56 | Bundle | **Planned** (FR-EVD-1, FR-EVD-2). One archive `agentcrash bundle` writes and `agentcrash verify` re-checks. Test evidence, not a certification. | Not a CLI command yet. |
+| 57 | Declared but never exercised | **Planned** (FR-EVD-2, FR-EVD-5). Tools named in rules or invariants that have zero recorded calls. The tool cannot see a tool that was never wrapped and never declared. | Not emitted yet. |
+| 58 | `@ac.tool` | **Planned** (FR-INT-1). Decorator that records the call, honors `maybe_fault`, and applies `intercept_output`. | Not in `sdk.py` yet. |
 
 ## 2. Synonyms and ambiguous terms (do-not-use list)
 
@@ -80,8 +83,10 @@ The core is domain-free (ADR-009), so every example uses neutral tools: `payment
 | "Retry" (bare) | Blind retry vs retry with an idempotency key | The distinction is what the duplicate-effect invariant measures. |
 | "Key" (bare) | Idempotency key vs API key | Opposite handling: one is kept in traces, the other is redacted. |
 | "Scenario" for new work | Workflow, fault, invariant | `scenario.yaml` runners were removed in 0.3.0. `TraceWriter` still has a `scenario` envelope field; treat it as a label. |
-| "Replay" / "diagnose" (as shipped commands) | Roadmap R6 | No such command exists in 0.3.0. |
-| "Tamper-proof" for the hash chain | Integrity signal | There is no signing in v1. |
+| "Replay" / "diagnose" (as shipped commands) | Not in the product | Cut until a user asks. Not roadmap R6. |
+| "Tamper-proof" for the hash chain or for HMAC | Integrity signal, plus optional HMAC if you hold the key | Neither is third-party provenance. CI attestation is a planned recipe (FR-EVD-4), not a shipped signer. |
+| "Chaos engineering" as the headline | "Deterministic proof on the tool path" | The phrase stays as a technique and a PyPI keyword. |
+| "Compliance" / "certification" | Test evidence | 0.5.0 makes no compliance claim. |
 | "Passed" (of the agent) | Verdict PASS for the named invariants | A run passes only the invariants that were requested. |
 
 ## 3. Domain model
@@ -90,7 +95,7 @@ The core is domain-free (ADR-009), so every example uses neutral tools: `payment
 
 | Entity | Meaning | Key attributes | Relationships |
 |---|---|---|---|
-| WorkflowConfig | SDK settings | `project`, `environment`, `fault_injection`, `enabled`, `endpoint`, `api_key`, `max_queue`, `seed` | Owned by one `AgentCrash` |
+| WorkflowConfig | SDK settings | `project`, `environment`, `fault_injection`, `enabled`, `endpoint`, `api_key`, `max_queue`, `seed`, `signing_key` | Owned by one `AgentCrash` |
 | AgentCrash | SDK instance | `faults`, `exporter`, `traces`, `_seq`, `_prev_hash` | Creates many Runs; one hash chain per instance |
 | Run (`RunContext`) | One workflow execution | `run_id`, `name`, `faults_fired` | Belongs to one AgentCrash; has many Steps and Events |
 | Step | Named phase in a run | `name` | Emits `step_start`, `tool`, `step_end` events |
@@ -164,7 +169,7 @@ verdict is FAIL and the exit code is 1. The host posts the Events to `/v1/events
 A model may then propose a Policy patch that sets `retry.require_idempotency_key` for
 `payments.charge`. The patch is validated against `policy_patch/v1` and merged with
 `apply_patch`. It does not change the verdict; a rerun of the host workflow and `check` does.
-Rerunning through a core command is roadmap R6.
+The core has no replay command. That stays cut until a user asks.
 
 ## 5. Change history
 
@@ -173,3 +178,4 @@ Rerunning through a core command is roadmap R6.
 | Pre-M0 draft | Glossary skeleton with one placeholder term | Pre-M0 skeleton (author unrecorded) |
 | M0 draft | 36 terms for the scenario-runner prototype | Group B |
 | 0.3.0 rewrite | 54 terms renamed to match code; removed-feature terms dropped (ADR-009); domain model rebuilt around SDK, events, verifiers, policy and control plane | Docs rewrite |
+| PRD alignment | Baseline called 0.4.0. HMAC, SQLite WAL, `poisoned_doc` effect, and Planned terms (claims block, bundle, `@ac.tool`) added. R1–R7 marked historical | Docs alignment to `docs/PRD.md` |

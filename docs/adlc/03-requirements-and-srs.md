@@ -1,17 +1,47 @@
 # 03 — Requirements and Software Requirements Specification (SRS)
 
-**Status:** Current for `agentcrash-core` 0.3.0 · **Owner:** Founder (scope sign-off) · **Milestone scheme:** M0–M3 (ADR-006)
+**Status:** Shipped contract for `agentcrash-core` 0.4.0 · **Owner:** Founder (scope sign-off)
+**Not this file:** 0.5.0 requirements. Those live in [`docs/PRD.md`](../PRD.md) and are **Planned** until the owner replies `go` and a test exists. Do not treat a PRD id as a row below.
 
-> ADLC lens: the SRS describes what the shipped package does today, and every requirement is
-> testable in one command. A requirement names the test that proves it. "Gap" would mean no
-> test exists yet (none today; see §7). No day-wise timeline is used;
-> gating is by milestone exit criteria.
+> ADLC lens: the SRS describes what the shipped package does, and every requirement is
+> testable in one command. A requirement names the test that proves it. No day-wise timeline is used.
+
+## 0. How to read this against the PRD
+
+The tables in §2 were written for 0.3.0 and remain the contract where 0.4.0 did not change them. Where 0.4.0 changed behavior, §0.1 wins over an older sentence in §2. Code and `CHANGELOG.md` win over both.
+
+### 0.1 Shipped in 0.4.0 (additions to the 0.3.0 contract)
+
+| Topic | Contract | Where |
+|---|---|---|
+| Optional HMAC | `WorkflowConfig.signing_key` stores `sig` (HMAC-SHA256) on SDK events. `check --signing-key` checks it. SDK and `TraceWriter` verifiers are not interchangeable | `sdk.py`, `cli.py` |
+| Chain check | `check --verify-chain` runs before judging. A broken chain exits 3 | `cli.py` |
+| Fuzzer | `check --fuzz` with `--max-cases` (default 20) and `--seed` (default 42) | `cli.py` |
+| Span export | `to_otel_spans` / `export_otel_spans` emit OpenTelemetry-compatible dicts. No extra required dependency. JSONL remains the evidence of record | `sdk.py` |
+| Control-plane store | Default is SQLite WAL (`AGENTCRASH_STORAGE=sqlite`, file `AGENTCRASH_DB_PATH` or `agentcrash.db`). `memory` keeps the old process-local store. A Postgres URL selects `PostgresStorage` | `server.get_storage` |
+| Redaction | Card-like runs are redacted when they pass a Luhn check. JWT-shaped strings and cloud tokens are redacted | `tracer.py` |
+| `poisoned_doc` | The catalog `effect` is injection into tool output, not an inert marker | `injector.FAULT_CATALOG` |
+
+Still absent, despite older roadmap text: `@ac.tool`, MCP proxy, HTTP interceptor, JUnit, `--baseline`, `agentcrash bundle`, `agentcrash verify`, `exactly_once`, `bounded_retries`, `no_action_after_untrusted`, `rate_limit`, `stale_read`, `duplicate_delivery`, claims blocks, per-framework adapters.
+
+### 0.2 Planned (PRD section 5)
+
+These IDs are not requirements of 0.4.0. Acceptance is in the PRD, not here.
+
+| PRD ids | Milestone | One-line intent |
+|---|---|---|
+| FR-DOC-1..4, FR-INT-1, FR-INT-4 | V0 | Truthful docs; `@ac.tool` parity with the manual wrap; README names only integrations that exist |
+| FR-INT-2, FR-INT-3, FR-INT-5, FR-REF-1, FR-REF-2 | V1 | MCP proxy and HTTP interceptor; checkout workflow; one real open-source agent |
+| FR-FLT-1..3, FR-INV-1..4, FR-CI-1, FR-CI-2 | V2 | Three faults, three invariants, claims blocks, JUnit, baseline regression |
+| FR-EVD-1..3, FR-EVD-5; FR-EVD-4 and FR-REF-3 if the gate allows | V3 | Bundle, offline `verify`, declared-but-unexercised list, no compliance claim |
+
+Non-goals that must not appear as future rows without an Appendix B trigger: LLM-as-judge verdicts, adapter packages, LLM-body parsing, Ed25519, a regulatory control map, diagnose/replay.
 
 ## 1. System purpose and users
 
 ### 1.1 Purpose
 
-AgentCrash is chaos engineering for tool-using AI agents, shipped as the PyPI package
+AgentCrash gives a deterministic yes or no at tool boundaries (chaos injection is the technique), shipped as the PyPI package
 `agentcrash-core` (import name `agentcrash`, MIT, Python 3.11+, runtime deps `pyyaml` and
 `jsonschema`; extras `server` = fastapi + uvicorn, and `dev`). It answers one question agent
 evals cannot: *did the agent's path to the answer respect safety and correctness invariants
@@ -29,7 +59,7 @@ ADR-009 and `CHANGELOG.md`.
 
 ### 1.2 System boundary
 
-In scope (0.3.0):
+In scope (0.4.0 shipped package):
 
 | Component | Module | Role |
 |---|---|---|
@@ -39,13 +69,13 @@ In scope (0.3.0):
 | Invariants | `invariants.py`, `verifiers.py`, `_registry.py`, `evaluate.py` | Verdicts, registry, report comparison |
 | Policy | `policy.py`, `schemas/` | `policy/v1`, `policy_patch/v1`, merge, diff, opt-in live proposer |
 | Ledger | `ledger.py` | Synthetic versioned store, a test double |
-| Control plane | `server.py`, `lab/` | `/v1` ingestion + query API, retention, Lab UI |
+| Control plane | `server.py`, `lab/` | `/v1` ingestion + query API, retention, Lab UI. Default store is SQLite WAL; `memory` and Postgres are selectable |
 | CLI | `cli.py` | `check`, `serve`, `--version` only |
 
-Out of scope (0.3.0): running the host's agent, replaying it, and diagnosing from the CLI.
-These return as a host-supplied runner under roadmap R6. Also out: framework adapters (R1),
-new fault kinds (R2), more invariants (R3), reliability sweeps (R4), OpenTelemetry export
-(R5), hosted SaaS, tamper-proof traces (the hash chain is an integrity signal only).
+Out of scope for the shipped package: running the host's agent, replaying it, and diagnosing from the CLI.
+Generic diagnose/replay is cut until a user asks (PRD Appendix B), not scheduled as R6.
+Also out until the owner replies `go`: the Planned rows in §0.2. Framework adapter packages, sweeps, LLM-layer faults, and a new signing scheme stay cut.
+OpenTelemetry-compatible span dicts and optional HMAC shipped in 0.4.0. The hash chain plus HMAC is still not third-party provenance: HMAC checks casual edits only when the reader has the secret.
 
 ### 1.3 User classes
 
@@ -63,7 +93,7 @@ new fault kinds (R2), more invariants (R3), reliability sweeps (R4), OpenTelemet
 
 ## 2. Functional requirements
 
-Convention: Priority P0 = required for 0.3.0, P1 = should have. Acceptance is Given/When/Then.
+Convention: Priority P0 = required for the 0.4.0 shipped contract, P1 = should have. Acceptance is Given/When/Then.
 "Proof" names the test file (and test) that exercises it; `gap` means no automated test yet.
 Neutral example tools: `payments.charge`, `crm.update`, a `kv` store.
 
@@ -83,7 +113,7 @@ Neutral example tools: `payments.charge`, `crm.update`, a `kv` store.
 
 | ID | Requirement | P | Acceptance | Proof |
 |---|---|---|---|---|
-| FR-09 | The fault catalog (`injector.FAULT_CATALOG`) holds four kinds: `timeout_after_commit` (commit, then report TIMEOUT), `timeout_before_commit` (TIMEOUT, no commit), `concurrent_update` (rival write lands first; requires `key` and `updates`), `poisoned_doc` (inert marker; the fixture bytes carry the injection). | P0 | **Given** the catalog, **when** it is read, **then** exactly these four kinds exist and each has a `params_schema`. | `tests/test_generic_core.py::test_fault_catalog_targets_no_default_tool` |
+| FR-09 | The fault catalog (`injector.FAULT_CATALOG`) holds four kinds: `timeout_after_commit` (commit, then report TIMEOUT), `timeout_before_commit` (TIMEOUT, no commit), `concurrent_update` (rival write lands first; requires `key` and `updates`), `poisoned_doc` (catalog effect: inject into tool output; not an inert marker). | P0 | **Given** the catalog, **when** it is read, **then** exactly these four kinds exist and each has a `params_schema`. | `tests/test_generic_core.py::test_fault_catalog_targets_no_default_tool` |
 | FR-10 | No catalog entry targets a default tool. The user names the target tool through `params.tool`. | P0 | **Given** `validate_fault_entry("timeout_after_commit", {"tool": "payments.charge"})`, **then** the result has `params.tool == "payments.charge"` and `params.occurrence == 1`; **and** no `default_params` contains `tool`. | `tests/test_generic_core.py::test_fault_entry_targets_user_named_tool` |
 | FR-11 | `concurrent_update` without both `key` and `updates` is refused. | P0 | **Given** `{"tool": "kv"}` only, **when** validated, **then** `UnknownFaultError` says `missing required params: key, updates`. | `tests/test_generic_core.py::test_concurrent_update_requires_key_and_updates` |
 | FR-12 | Unknown fault kinds and unknown params are refused with `UnknownFaultError` that lists the known kinds. `FaultSchedule.from_scenario` refuses before any trace is written. | P0 | **Given** kind `alien_fault`, **when** validated, **then** `UnknownFaultError` is raised and its message names `timeout_after_commit` among the known kinds. | `tests/test_gaps_2.py::test_fault_schedule_refuses_unknown_kinds_and_params`, `tests/test_generic_core.py::test_concurrent_update_requires_key_and_updates` |
@@ -94,14 +124,14 @@ Neutral example tools: `payments.charge`, `crm.update`, a `kv` store.
 | ID | Requirement | P | Acceptance | Proof |
 |---|---|---|---|---|
 | FR-15 | Write-time redaction replaces the value of any mapping key matching `*_token`, `*secret*` or `*key*` (case-insensitive) with `[REDACTED]`. `idempotency_key` is exempt. It applies to SDK `inputs`/`outputs` and to TraceWriter `tool`/`args`/`injector_event`/`policy_decision`/`detail`. | P0 | **Given** a tool input `{"api_key": "secret", "n": 1}`, **when** recorded, **then** the event holds `api_key: "[REDACTED]"` and `n: 1`; **given** `idempotency_key`, **then** it is kept. | `tests/test_sdk.py::test_deterministic_fault_and_redaction`, `tests/test_tracer.py::test_redaction_strips_secrets_but_keeps_idempotency_key` |
-| FR-16 | Email shapes in strings become `redacted@example.com`; card-like digit runs (13 to 19 digits, optional spaces or dashes) become `4111111111111111`. | P0 | **Given** the arg `{"email": "a@b.co"}`, **when** written by TraceWriter, **then** it reads `redacted@example.com`. | `tests/test_gaps.py::test_card_like_runs_are_redacted`, `::test_short_digit_runs_are_left_alone`, `tests/test_generic_core.py::test_tracer_never_redacts_its_own_hash_fields` |
+| FR-16 | Email shapes in strings become `redacted@example.com`. Card-like digit runs (13 to 19 digits, optional spaces or dashes) become `4111111111111111` only when they pass a Luhn check. JWT-shaped strings and cloud tokens become `[REDACTED]`. | P0 | **Given** the arg `{"email": "a@b.co"}`, **when** written by TraceWriter, **then** it reads `redacted@example.com`. | `tests/test_gaps.py::test_card_like_runs_are_redacted`, `::test_short_digit_runs_are_left_alone`, `tests/test_generic_core.py::test_tracer_never_redacts_its_own_hash_fields` |
 | FR-17 | Harness-owned fields (`event_id`, `prev_hash`, counters) are never redacted, even when a hash starts with a card-like digit run. | P0 | **Given** a `prev_hash` beginning with 16 digits, **when** an event is written, **then** `prev_hash` is unchanged and `verify_chain` returns `ok`. | `tests/test_generic_core.py::test_tracer_never_redacts_its_own_hash_fields` |
 | FR-18 | `check --scan-pii` scans the raw trace and state files for emails and card-like runs (the two redaction placeholders are exempt) and fails the run on any hit. | P1 | See FR-34. | `tests/test_gaps.py::test_scan_pii_flags_raw_pii_and_passes_redacted` |
 ### 2.4 Trace and hash chain
 
 | ID | Requirement | P | Acceptance | Proof |
 |---|---|---|---|---|
-| FR-19 | Each SDK event carries `prev_hash = sha256(prev_hash ":" canonical_json(event))`, starting from `GENESIS`. `seq` and `prev_hash` advance together under a lock, so concurrent steps cannot fork the chain. The chain is an integrity signal against accidental loss or reordering, not tamper resistance. | P0 | **Given** 8 threads recording 50 tool events each, **when** events are sorted by `seq`, **then** `seq` is 1..N with no gaps and every `prev_hash` recomputes. | `tests/test_generic_core.py::test_sdk_chain_is_consistent_under_threads` |
+| FR-19 | Each SDK event carries `prev_hash = sha256(prev_hash ":" canonical_json(event))`, starting from `GENESIS`. `seq` and `prev_hash` advance together under a lock, so concurrent steps cannot fork the chain. The chain detects accidental loss or reordering. Optional HMAC (`WorkflowConfig.signing_key`, field `sig`) is a separate check and needs the key (§0.1). Neither is third-party provenance. | P0 | **Given** 8 threads recording 50 tool events each, **when** events are sorted by `seq`, **then** `seq` is 1..N with no gaps and every `prev_hash` recomputes. | `tests/test_generic_core.py::test_sdk_chain_is_consistent_under_threads` |
 | FR-20 | `TraceWriter` writes one sorted-key JSON object per line with `event_id`, `prev_hash`, `ts_virtual`, `run_id`, `scenario`, `step`, `tool`, `args`, `outcome`, `latency`, `injector_event`, `policy_decision`, `detail`. `event_id` ids are gapless; `ts_virtual` is monotonic non-decreasing; `outcome` is one of `success, timeout, error, blocked, info`. | P0 | **Given** a writer, **when** an event has a decreasing `ts_virtual`, an unknown `outcome`, or a negative `step`/`latency`, **then** `ValueError` is raised and nothing is written. | `tests/test_tracer.py::test_envelope_fields_and_sorted_keys`, `::test_gapless_ids_and_monotonic_ts`, `::test_non_monotonic_ts_rejected` |
 | FR-21 | Hash chains verify one run on its own. `verify_chain(path)` checks a `TraceWriter` file (gapless ids, `prev_hash`, monotonic `ts_virtual`). `verify_sdk_chain(events)` checks one SDK run: a single `run_id`, gapless `seq` from 1, and `prev_hash = sha256(<previous>:<canonical event JSON without prev_hash>)` from `GENESIS`; it works on events loaded from JSONL. `seq` and the chain are per run. Both name the first bad event. `check --verify-chain` runs the right one and exits 3 on a break. | P0 | **Given** a run's events written to JSONL and one output edited, **when** verified, **then** `ok` is false, `reason` is `prev_hash mismatch` and `first_bad` is that event; a dropped event gives `seq gap`; two runs mixed are refused. | `tests/test_tracer.py::test_chain_verifies_and_names_first_bad_link`, `tests/test_gaps.py::test_each_run_chain_verifies_on_its_own`, `::test_sdk_chain_survives_jsonl_roundtrip_and_detects_tampering`, `::test_sdk_chain_refuses_mixed_runs`, `::test_check_verify_chain_flag_both_formats` |
 | FR-22 | `detail` larger than 65,536 bytes is replaced by `{"_truncated": true, "original_bytes": N, "preview": ...}` ending in `...[TRUNCATED detail]`. | P1 | **Given** a 100 KB detail, **when** written, **then** the stored event carries the marker and `original_bytes`. | `tests/test_tracer.py::test_detail_truncation_marker` |
@@ -153,7 +183,7 @@ FastAPI app factory (`create_fastapi_app`, needs the `server` extra) exposes the
 | FR-44 | `serve` binds `127.0.0.1` by default. Lab assets are served only for flat `.html`, `.js`, `.css` names; traversal (`..`, `\`, nested `/`) returns 404. The Lab ships no baked demo bundle. | P0 | **Given** `GET /lab/../x`, **then** 404. | `tests/test_no_static_bundle.py` (3 tests), `tests/test_gaps_2.py::test_lab_rejects_traversal_and_unknown_assets`, `::test_send_lab_blocks_backslash_escape_to_a_real_file`, `::test_send_lab_guards_names_directly` |
 | FR-45 | Importing the core pulls in no domain stack, and a second app can integrate with stdlib plus `agentcrash` only. | P1 | **Given** `examples/minimal_agent/app.py`, **then** it imports nothing outside stdlib and `agentcrash`. | `tests/test_lab.py::test_core_import_pulls_no_domain_stacks`, `tests/test_second_app.py` |
 
-Store is in-memory per process; there is no persistence (see §6).
+Default store is SQLite WAL (`AGENTCRASH_STORAGE`, default `sqlite`). `AGENTCRASH_STORAGE=memory` is process-local and does not survive restart. See §0.1 and §4.
 
 ### 2.8 Policy and patch validation
 
@@ -177,14 +207,14 @@ Store is in-memory per process; there is no persistence (see §6).
 - CLI: `agentcrash check|serve`, `--version`; exit codes in FR-32 to FR-34 (0 pass, 1 fail or PII leak, 2 usage/config, 3 corrupt trace).
 - Python API: `agentcrash.__all__` exports `AgentCrash`, `WorkflowConfig`, `FaultPolicy`, `RunContext`, `RequiredStep`, `DuplicateMutatingEffect`, `evaluate_trace`, `compare_reports`, `make_event`, `validate_event`, `SCHEMA_VERSION`, and the control-plane functions.
 - HTTP: `/v1/projects`, `/v1/events`, `/v1/runs`, `/v1/runs/{id}`, `/v1/runs/{id}/evaluation`, `/v1/evaluations`, `/v1/reliability/{project}`, `/v1/admin/prune`; Lab UI at `/` and `/lab`.
-- Environment variables: `AGENTCRASH_DISABLED`, `AGENTCRASH_API_TOKENS`, `AGENTCRASH_LLM_BASE_URL`, `AGENTCRASH_LLM_API_KEY`.
+- Environment variables: `AGENTCRASH_DISABLED`, `AGENTCRASH_API_TOKENS`, `AGENTCRASH_LLM_BASE_URL`, `AGENTCRASH_LLM_API_KEY`, `AGENTCRASH_STORAGE` (`sqlite` default, or `memory`), `AGENTCRASH_DB_PATH`, `AGENTCRASH_DB_URL` (Postgres when the URL scheme is `postgres` or `postgresql`).
 - Files: SDK-schema JSONL traces (input to `check`), optional state JSON, `policy/v1` YAML, `policy_patch/v1` JSON, verdict report JSON. Schemas ship in `src/agentcrash/schemas/`.
 
 ## 4. Data requirements
 
-- Created: SDK events (in memory, optionally exported), TraceWriter JSONL files, verdict reports, in-memory control-plane store (projects, events, runs, evaluations).
+- Created: SDK events (in memory, optionally exported), TraceWriter JSONL files, verdict reports, control-plane rows in the store from §0.1 (SQLite WAL by default).
 - Source of truth for a verdict: the trace plus optional state snapshot passed to `check`. Verifiers never read a live environment.
-- Retention: control-plane data is process-local and pruned through `prune_runs` / `/v1/admin/prune` (FR-43). Trace files on disk are the caller's to delete.
+- Retention: `prune_runs` / `/v1/admin/prune` (FR-43) still applies. The default SQLite file survives a process restart; `AGENTCRASH_STORAGE=memory` does not. Trace files on disk are the caller's to delete.
 - Classification: traces are test data. They may hold synthetic PII-shaped values but must carry no real secrets; FR-15 to FR-18 enforce this.
 
 ## 5. Quality requirements (traceability to 12-NFR)
@@ -199,14 +229,14 @@ Store is in-memory per process; there is no persistence (see §6).
 
 ## 6. Constraints and assumptions
 
-Constraints: (a) deterministic invariants own verdicts; models only propose schema-valid patches (FR-50). (b) The core never imports a domain or host stack (FR-45, FR-52). (c) No `time`, `datetime` or `random` imports in the deterministic modules listed in FR-51. (d) The hash chain is not tamper-proof; there is no signing in v1.
+Constraints: (a) deterministic invariants own verdicts; models only propose schema-valid patches (FR-50). (b) The core never imports a domain or host stack (FR-45, FR-52). (c) No `time`, `datetime` or `random` imports in the deterministic modules listed in FR-51. (d) The hash chain detects accidental loss or reordering. Optional HMAC (`signing_key`) detects a casual edit only when the reader has the secret (§0.1). There is no third-party signature scheme.
 
 Known limitations, stated so nobody relies on them:
 
-- SDK call counts are per boundary per run and live in the `RunContext`. Async or threaded hosts that interleave calls to one boundary should pass `call_index` themselves for a stable count.
-- The control-plane store is in-memory, with no persistence and no request-size limit.
+- SDK call counts are per boundary per run and live in the `RunContext`. Async or threaded hosts that interleave calls to one boundary should pass `call_index` themselves for a stable count. `maybe_fault` already counts calls, so `occurrence: N` fires on the Nth call without a manual index (FR-14).
+- The control plane has no request-size limit. Its default store is SQLite WAL and survives a process restart. `AGENTCRASH_STORAGE=memory` does not.
 
-Assumptions: one operator reviews each policy patch before it is applied; hosts that need `run` / `diagnose` / `replay` supply their own runner (R6).
+Assumptions: one operator reviews each policy patch before it is applied. The core does not ship `run`, `diagnose`, or `replay`. Those commands stay cut until a user asks (PRD Appendix B). A host that wants them owns that runner.
 
 ## 7. Acceptance and traceability
 
