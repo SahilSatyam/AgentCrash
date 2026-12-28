@@ -30,7 +30,7 @@ import threading
 import time
 import urllib.request
 from collections import deque
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from typing import Any, NoReturn, Self
@@ -39,6 +39,7 @@ from uuid import uuid4
 from agentcrash._faultsim import InjectedTimeout, apply_output_fault
 from agentcrash._sink import JsonlSink
 from agentcrash.events import make_event
+from agentcrash.injector import UnknownFaultError, check_fault_names
 from agentcrash.tracer import key_bytes, redact
 
 #: Built once: ``json.dumps(..., sort_keys=True)`` builds a new encoder per
@@ -54,19 +55,74 @@ GENESIS = "GENESIS"
 _CURRENT_RUNS: ContextVar[tuple[RunContext, ...]] = ContextVar("agentcrash_runs", default=())
 _CURRENT_STEPS: ContextVar[tuple[_StepContext, ...]] = ContextVar("agentcrash_steps", default=())
 
-#: Timeouts raised before a request was sent, so nothing can have committed.
-_NEVER_SENT = frozenset({"ConnectTimeout", "ConnectionTimeout", "PoolTimeout"})
+#: Raised before a request was sent, so nothing can have committed.
+_NEVER_SENT = frozenset(
+    {"ConnectError", "ConnectTimeout", "ConnectionTimeout", "PoolTimeout", "ConnectionRefusedError"}
+)
+#: Client-library names for a failure after the request may have left.
+_REPLY_LOST = frozenset(
+    {
+        "ReadError",
+        "WriteError",
+        "RemoteProtocolError",
+        "ReadTimeout",
+        "ReadTimeoutError",
+        "WriteTimeout",
+    }
+)
+_LOST = (asyncio.CancelledError, KeyboardInterrupt, TimeoutError, ConnectionError)
+#: Modules of the errors the OS layer raises, below any client library.
+_OS_MODULES = frozenset({"builtins", "socket", "ssl"})
 
 
-def _failed_status(exc: BaseException) -> str:
-    """``"unknown"`` when the effect may have committed despite ``exc``, else ``"error"``."""
-    names = {cls.__name__ for cls in type(exc).__mro__}
-    if isinstance(exc, ConnectionRefusedError) or names & _NEVER_SENT:
-        return "error"
-    lost = (asyncio.CancelledError, KeyboardInterrupt, TimeoutError, ConnectionError)
-    if isinstance(exc, lost) or any("Timeout" in name for name in names):
-        return "unknown"
+def _failed_status(exc: BaseException, handled: BaseException | None = None) -> str:
+    """``"unknown"`` when the effect may have committed despite ``exc``, else ``"error"``.
+
+    Looks through exception group members and the ``__cause__`` / ``__context__``
+    chain. Below a never-sent error the chain is that same failure seen from lower
+    layers (a connect timeout holds a socket timeout), so only a reply-phase name
+    counts there. A context is a separate failure, judged in full, when it is not
+    the explicit cause or when an OS error was raised during it. ``handled`` is
+    what the caller was already handling: this call did not wrap it.
+    """
+    pending: list[tuple[BaseException | None, bool]] = [(exc, False)]
+    seen: set[tuple[int, bool]] = set()  # chains can loop
+    while pending:
+        node, unsent = pending.pop()
+        if node is None or (id(node), unsent) in seen:
+            continue
+        seen.add((id(node), unsent))
+        names = {cls.__name__ for cls in type(node).__mro__}
+        if not unsent and names & _NEVER_SENT:
+            unsent = True
+        elif names & _REPLY_LOST or (
+            not unsent
+            and (
+                isinstance(node, _LOST)
+                or "ConnectionError" in names
+                or any("Timeout" in name for name in names)
+            )
+        ):
+            return "unknown"
+        cause, context = node.__cause__, node.__context__
+        if isinstance(node, BaseExceptionGroup):
+            pending.extend((member, unsent) for member in node.exceptions)
+        pending.append((cause, unsent))
+        if context is not cause and context is not handled:
+            separate = cause is not None or type(node).__module__ in _OS_MODULES
+            pending.append((context, unsent and not separate))
     return "error"
+
+
+def _check_fault(boundary: object, kind: object, params: dict[str, Any]) -> None:
+    """Refuse a kind or param name the fault catalog lacks.
+
+    ``as`` is not a catalog param: it is the reply shape a rules/v1 file may set.
+    """
+    try:
+        check_fault_names(kind, {key: value for key, value in params.items() if key != "as"})
+    except UnknownFaultError as exc:
+        raise UnknownFaultError(f"fault for {boundary!r}: {exc}") from exc
 
 
 def _pop(var: ContextVar[tuple[Any, ...]], item: Any, tokens: list[Token]) -> None:
@@ -519,6 +575,7 @@ class _ToolCall:
         self.mutating = mutating
         self.untrusted = untrusted
         self.pending = False  # the tool returned an awaitable that has not run yet
+        self.handled = sys.exception()  # what the caller is already handling, if anything
 
     def fire(self, run: RunContext) -> None:
         """Count exactly one call of this boundary and take its fault."""
@@ -539,6 +596,7 @@ class _ToolCall:
     async def settle(self, awaitable: Awaitable[Any]) -> Any:
         """Await what a sync tool returned, then record the real outcome."""
         self.pending = False
+        self.handled = sys.exception()  # the awaiter may not be where the call was made
         with self.closing():
             try:
                 result = await awaitable
@@ -574,7 +632,7 @@ class _ToolCall:
     def raised(self, exc: BaseException) -> None:
         """Record an exception from the tool itself; the caller re-raises it."""
         self._not_applied()
-        self._record(_failed_status(exc), {}, _describe(type(exc), exc))
+        self._record(_failed_status(exc, self.handled), {}, _describe(type(exc), exc))
 
     def _not_applied(self) -> None:
         """Mark an armed fault that changed nothing, so the trace does not claim it."""
@@ -688,11 +746,31 @@ class AgentCrash:
         return bool(self.config.enabled and self.config.fault_injection)
 
     def configure_faults(self, faults: dict[str, dict[str, Any]]) -> None:
-        """Set deterministic fault descriptors per boundary."""
+        """Set deterministic fault descriptors per boundary.
+
+        Raises :exc:`~agentcrash.injector.UnknownFaultError` for a kind or param
+        name the fault catalog does not list, so a typo cannot go unnoticed. An
+        empty descriptor arms nothing.
+        """
+        for boundary, spec in (faults or {}).items():
+            if not spec:
+                continue
+            if not isinstance(spec, Mapping):
+                raise UnknownFaultError(f"fault for {boundary!r} must be a mapping")
+            params = {key: value for key, value in spec.items() if key != "kind"}
+            _check_fault(boundary, spec.get("kind"), params)
         self.faults = FaultPolicy(faults=faults, seed=self.config.seed)
 
     def configure_faults_from_scenario(self, scenario: dict[str, Any]) -> None:
-        """Configure fault injection from a scenario mapping."""
+        """Configure fault injection from a scenario mapping.
+
+        Refuses unknown kinds and param names like :meth:`configure_faults`.
+        """
+        for entry in scenario.get("faults", []):
+            if isinstance(entry, dict):
+                params = dict(entry.get("params") or {})
+                boundary = params.get("tool") or entry.get("boundary")
+                _check_fault(boundary, entry.get("kind"), params)
         self.faults = FaultPolicy.from_scenario(scenario)
 
     def close(self) -> None:
@@ -932,7 +1010,7 @@ class AgentCrash:
             seq=seq,
             tool=tool,
             inputs=recorded,
-            outputs=redact(outputs) if outputs else {},
+            outputs=None if outputs is None else redact(outputs),
             error=None if error is None else redact(_snapshot(error)),
             fault=fault,
         )

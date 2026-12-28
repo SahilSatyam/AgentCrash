@@ -32,11 +32,19 @@ _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]{1,256}@[A-Za-z0-9.-]{1,255}\.[A-Za-z]{
 _CARD_RE = re.compile(r"\b\d(?:[ \-]?\d){12,18}\b")
 _JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
 _CLOUD_TOKEN_RE = re.compile(
-    r"\b(?:(?:sk|pk|glpat|xoxb|xoxp)[-_]|(?:ghp|gho)_|AKIA|ASIA|ya29)[-_A-Za-z0-9]{8,}\b"
+    r"\b(?:(?:sk|pk|glpat|xoxb|xoxp)[-_]|(?:ghp|gho|rk_live)_|AKIA|ASIA|ya29)[-_A-Za-z0-9]{8,}\b"
 )
+#: Cheap substrings that must be present before the pattern runs. The underscore
+#: forms are spelled out: bare ``sk_`` / ``pk_`` would also let it mask
+#: identifiers such as ``pk_customer_id``.
 _CLOUD_PREFIXES = (
     "sk-",
     "pk-",
+    "sk_live_",
+    "sk_test_",
+    "pk_live_",
+    "pk_test_",
+    "rk_live_",
     "ghp_",
     "gho_",
     "glpat-",

@@ -101,10 +101,11 @@ def catalog_entry(kind: str) -> dict[str, object]:
     )
 
 
-def validate_fault_entry(kind: object, params: object) -> dict[str, object]:
-    """Normalize one ``{"kind", "params"}`` fault against the catalog."""
-    import copy
+def check_fault_names(kind: object, params: object) -> dict[str, object]:
+    """Return the catalog entry for ``kind``, refusing unknown kinds and param names.
 
+    Required params may be absent; :func:`validate_fault_entry` checks those.
+    """
     if not isinstance(kind, str):
         raise UnknownFaultError(f"fault kind must be a string, got {type(kind).__name__}")
     entry = catalog_entry(kind)
@@ -113,9 +114,20 @@ def validate_fault_entry(kind: object, params: object) -> dict[str, object]:
     schema = entry.get("params_schema", [])
     assert isinstance(schema, list)
     known = {field["name"] for field in schema if isinstance(field, dict)}
-    unknown = sorted(set(params) - known)
+    unknown = sorted(str(name) for name in set(params) - known)
     if unknown:
         raise UnknownFaultError(f"fault {kind!r} has unknown params: " + ", ".join(unknown))
+    return entry
+
+
+def validate_fault_entry(kind: object, params: object) -> dict[str, object]:
+    """Normalize one ``{"kind", "params"}`` fault against the catalog."""
+    import copy
+
+    entry = check_fault_names(kind, params)
+    assert isinstance(params, dict)
+    schema = entry.get("params_schema", [])
+    assert isinstance(schema, list)
     merged = copy.deepcopy(entry.get("default_params", {}))
     assert isinstance(merged, dict)
     merged.update(params)

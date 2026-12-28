@@ -86,8 +86,9 @@ def tool_results(trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
       ``outputs.conflict`` (what :meth:`Ledger.kv_write` returns).
 
     ``unreadable`` is True when the store's answer cannot be read for a
-    conflict flag: a non-empty output that is not an object, or no output at
-    all from a call whose outcome is unknown.
+    conflict flag: an output that is not an object (``False``, ``0``, ``""``
+    and ``[]`` included), or no output at all from a call whose outcome is
+    unknown.
     """
     calls: list[dict[str, Any]] = []
     for event in _events(trace):
@@ -102,7 +103,10 @@ def tool_results(trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
             expected = inputs.get("expected_version", outputs.get("expected_version"))
             conflict = outputs.get("version_conflict", outputs.get("conflict"))
             op = inputs.get("op")
-            unreadable = not isinstance(answer, dict) if answer else status == "unknown"
+            if answer is None or answer == {}:  # nothing came back
+                unreadable = status == "unknown"
+            else:
+                unreadable = not isinstance(answer, dict)
         else:
             if (event.get("detail") or {}).get("phase") != "tool_result":
                 continue

@@ -374,7 +374,7 @@ def test_non_integer_version_is_left_alone(version):
 
 @pytest.mark.parametrize(
     "kind,result",
-    [("concurrent_update", [1]), ("concurrent_update", None), ("alien_fault", {"a": 1})],
+    [("concurrent_update", [1]), ("concurrent_update", None), ("concurrent_update", "text")],
 )
 def test_fault_with_nowhere_to_apply_says_so(kind, result):
     ac = _sdk({"pay": {"kind": kind}})

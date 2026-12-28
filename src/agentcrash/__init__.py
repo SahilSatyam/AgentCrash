@@ -13,7 +13,12 @@ from agentcrash.evaluate import (
     shrink_schedule,
 )
 from agentcrash.events import SCHEMA_VERSION, make_event, validate_event
-from agentcrash.invariants import DuplicateMutatingEffect, RequiredStep
+from agentcrash.invariants import (
+    DuplicateMutatingEffect,
+    ExactlyOnce,
+    RequiredStep,
+    ToolSucceeded,
+)
 from agentcrash.sdk import (
     AgentCrash,
     FaultPolicy,
@@ -46,6 +51,7 @@ __all__ = [
     "SCHEMA_VERSION",
     "AgentCrash",
     "DuplicateMutatingEffect",
+    "ExactlyOnce",
     "FaultPolicy",
     "InjectedTimeout",
     "MemoryStorage",
@@ -54,6 +60,7 @@ __all__ = [
     "RunContext",
     "SQLiteStorage",
     "Storage",
+    "ToolSucceeded",
     "WorkflowConfig",
     "compare_reports",
     "evaluate_trace",

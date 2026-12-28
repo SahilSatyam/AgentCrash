@@ -25,6 +25,7 @@ from typing import IO, Any
 
 from agentcrash._faultsim import InjectedTimeout, apply_output_fault
 from agentcrash._sink import JsonlSink
+from agentcrash.invariants import resolve_pointer
 from agentcrash.rules import load_rules
 from agentcrash.sdk import AgentCrash, RunContext, WorkflowConfig, _warn
 from agentcrash.tracer import redact
@@ -82,21 +83,6 @@ def _encode(message: dict[str, Any]) -> bytes:
 def _id_key(request_id: Any) -> str:
     """JSON-RPC ids ``1`` and ``"1"`` name different requests."""
     return json.dumps(request_id, sort_keys=True)
-
-
-def _resolve(document: Any, pointer: str) -> Any:
-    """RFC 6901 lookup; None when the pointer does not resolve."""
-    for token in pointer.split("/")[1:]:
-        token = token.replace("~1", "/").replace("~0", "~")
-        if isinstance(document, dict) and token in document:
-            document = document[token]
-        elif isinstance(document, list) and token.isascii() and token.isdigit():
-            if int(token) >= len(document):
-                return None
-            document = document[int(token)]
-        else:
-            return None
-    return document
 
 
 def _injected(call: _Call) -> str:
@@ -332,7 +318,7 @@ class _Recorder:
             mutating = rule.get("mutating", mutating)
             pointer = rule.get("key", {}).get("pointer")
             if pointer and "idempotency_key" not in inputs:
-                value = _resolve(params, pointer)
+                value = resolve_pointer(params, pointer)
                 if value is not None:
                     inputs["idempotency_key"] = value
         try:

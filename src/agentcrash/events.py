@@ -37,7 +37,7 @@ def make_event(
     seq: int,
     tool: str | None = None,
     inputs: dict[str, Any] | None = None,
-    outputs: dict[str, Any] | None = None,
+    outputs: Any = None,
     error: str | None = None,
     fault: dict[str, Any] | None = None,
     parent_step: str | None = None,
@@ -56,7 +56,8 @@ def make_event(
         "seq": seq,
         "tool": tool,
         "inputs": inputs or {},
-        "outputs": outputs or {},
+        # Only None means "no output": False, 0, "" and [] are answers in their own right.
+        "outputs": {} if outputs is None else outputs,
         "error": error,
         "fault": fault,
     }

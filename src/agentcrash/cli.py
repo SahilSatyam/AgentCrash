@@ -26,6 +26,7 @@ from agentcrash.verifiers import (
     FreshWriteOnly,
     TraceCorruptError,
     UnknownVerifierError,
+    Verifier,
     VerifierError,
     load_state_snapshot,
     load_trace_events,
@@ -112,12 +113,50 @@ def validate_run_inputs(scenario: dict[str, Any], policy: dict[str, Any]) -> tup
     return seed, max_steps
 
 
+def _tool_invariant(invariant_id: str, name: str, arg: str) -> Verifier:
+    """Build ``tool_succeeded:<tool>`` or ``exactly_once:<tool>[,key=<json-pointer>]``.
+
+    An argument containing ``=`` is a named parameter; any other one is a tool name.
+    """
+    from agentcrash.invariants import ExactlyOnce, ToolSucceeded
+
+    def bad(problem: str) -> ConfigError:
+        return ConfigError(f"invariant {invariant_id!r}: {problem}")
+
+    parts = [part.strip() for part in arg.split(",")]
+    tools = [part for part in parts if "=" not in part]
+    if not tools or not tools[0]:
+        raise bad("missing tool name")
+    if len(tools) > 1:
+        raise bad(f"extra argument {tools[1]!r}; it takes exactly one tool name")
+    params: dict[str, str] = {}
+    for part in parts:
+        if "=" not in part:
+            continue
+        key, _, value = (piece.strip() for piece in part.partition("="))
+        if name != "exactly_once" or key != "key":
+            raise bad(f"unknown named parameter {key!r}")
+        if key in params:
+            raise bad(f"parameter {key!r} is given twice")
+        params[key] = value
+    if name == "tool_succeeded":
+        return ToolSucceeded(tools[0], id=invariant_id)
+    try:
+        return ExactlyOnce(tools[0], **params, id=invariant_id)
+    except ValueError as exc:
+        raise bad(str(exc)) from exc
+
+
 def register_builtin_invariants(requested: list[str]) -> None:
     """Register the core invariants so ``check`` works without plugins.
 
-    ``required_step:<name>`` and ``fresh_write_only:<tool>[,<tool>...]`` ids
-    are parametric and registered on demand.
-    Plugins imported afterwards may override any built-in id.
+    ``required_step:<name>``, ``tool_succeeded:<tool>``,
+    ``exactly_once:<tool>[,key=<json-pointer>]`` and
+    ``fresh_write_only:<tool>[,<tool>...]`` ids are parametric and registered on
+    demand. Plugins imported afterwards may override any built-in id.
+
+    Raises :exc:`ConfigError` for a malformed ``tool_succeeded`` or
+    ``exactly_once`` id.
     """
     from agentcrash.invariants import DuplicateMutatingEffect, RequiredStep
     from agentcrash.verifiers import NoLostUpdate, register_verifier
@@ -126,6 +165,9 @@ def register_builtin_invariants(requested: list[str]) -> None:
         register_verifier(verifier)
     for invariant_id in requested:
         name, _, arg = invariant_id.partition(":")
+        if name in ("tool_succeeded", "exactly_once"):
+            register_verifier(_tool_invariant(invariant_id, name, arg))
+            continue
         if not arg:
             continue
         if name == "required_step":
@@ -229,7 +271,10 @@ def cmd_check(argv: list[str]) -> int:
             "no invariants: pass at least one --invariant <id>",
             EXIT_USAGE,
         )
-    register_builtin_invariants(args.invariant)
+    try:
+        register_builtin_invariants(args.invariant)
+    except ConfigError as exc:
+        return fail("E_CONFIG", str(exc), EXIT_USAGE)
     for plugin in args.plugin:
         try:
             __import__(plugin)

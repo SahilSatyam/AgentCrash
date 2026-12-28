@@ -39,7 +39,7 @@ def test_evaluation_submit_and_run_detail():
     reset_store()
     register_project("checkout-agent")
     ac = AgentCrash(WorkflowConfig(project="checkout-agent", fault_injection=True))
-    ac.configure_faults({"x": {"kind": "duplicate_call", "occurrence": 1}})
+    ac.configure_faults({"x": {"kind": "timeout_after_commit", "occurrence": 1}})
     with ac.run(name="wf") as run, run.step("verify-order"):
         pass
     report = evaluate_trace(

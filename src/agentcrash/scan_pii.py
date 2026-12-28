@@ -19,7 +19,7 @@ EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]{1,256}@[A-Za-z0-9.-]{1,255}\.[A-Za-z]{2
 CARD_RE = re.compile(r"\b\d(?:[ \-]?\d){12,18}\b")
 JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
 CLOUD_TOKEN_RE = re.compile(
-    r"\b(?:(?:sk|pk|glpat|xoxb|xoxp)[-_]|(?:ghp|gho)_|AKIA|ASIA|ya29)[-_A-Za-z0-9]{8,}\b"
+    r"\b(?:(?:sk|pk|glpat|xoxb|xoxp)[-_]|(?:ghp|gho|rk_live)_|AKIA|ASIA|ya29)[-_A-Za-z0-9]{8,}\b"
 )
 
 
