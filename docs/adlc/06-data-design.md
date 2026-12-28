@@ -1,6 +1,6 @@
 # 06 -- Data design (AgentCrash)
 
-**Status:** Aligned to the PRD -- **Owner:** Tech lead -- **Describes:** `agentcrash-core` 0.4.0, plus the unreleased `mutating` and `untrusted` fields, `unknown` status, wider redaction, run manifest and `rules/v1`
+**Status:** Aligned to the PRD -- **Owner:** Tech lead -- **Describes:** `agentcrash-core` 0.4.0, plus the unreleased `mutating` and `untrusted` fields, `unknown` status, falsy `outputs`, wider redaction, run manifest and `rules/v1`
 **Product direction:** [`docs/PRD.md`](../PRD.md). Bundle layout (FR-EVD-1) is Planned and is not a schema in this file yet. The code is the source of truth for shipped fields.
 
 ## 1. Data principles
@@ -27,7 +27,7 @@
 
 ## 3. Scenario schema
 
-Removed in 0.3.0. The core no longer reads a `scenario.yaml`. The host names fault boundaries in code (`ac.configure_faults`) or builds a `FaultSchedule` from its own fault list, and passes invariant ids to `check --invariant`. `FaultSchedule.from_scenario` and `validate_fault_entry` remain as helpers for hosts that keep their own scenario files. Both reject unknown fault kinds with `UnknownFaultError`.
+Removed in 0.3.0. The core no longer reads a `scenario.yaml`. The host names fault boundaries in code (`ac.configure_faults`) or builds a `FaultSchedule` from its own fault list, and passes invariant ids to `check --invariant`. `FaultSchedule.from_scenario` and `validate_fault_entry` remain as helpers for hosts that keep their own scenario files. Both reject unknown fault kinds with `UnknownFaultError`. `ac.configure_faults` and `ac.configure_faults_from_scenario` reject unknown kinds and param names the same way (unreleased).
 
 ### 3.1 Fault descriptors
 
@@ -148,7 +148,7 @@ Two JSON shapes exist. `check` loads any JSONL file as a list of objects, and ea
 | `seq` | int | Positive, gapless, starts at 1 for each run. |
 | `tool` | string or null | Tool name for `tool` events. |
 | `inputs` | object | Redacted. `{}` when empty. `@ac.tool` records the bound arguments by parameter name, including those bound by `functools.partial`, without a leading `self` or `cls`. `run_start` holds the run manifest (below). |
-| `outputs` | object | Redacted. `result` events hold `{"value": "<text>"}`: the return value converted to JSON shape, redacted, then cut to 2000 characters. `@ac.tool` records the return value as JSON, which may not be an object. Dataclass, NamedTuple and `model_dump` values are recorded as dicts, also by `record_tool`. A falsy value (`null`, `0`, `false`, `""`, `[]`) is stored as `{}`. |
+| `outputs` | any JSON value | Redacted. `result` events hold `{"value": "<text>"}`: the return value converted to JSON shape, redacted, then cut to 2000 characters. `@ac.tool` records the return value as JSON, which may not be an object. Dataclass, NamedTuple and `model_dump` values are recorded as dicts, also by `record_tool`. `None` is stored as `{}`; `0`, `false`, `""` and `[]` are stored as themselves (unreleased; 0.4.0 traces hold `{}` for them and verify as before). |
 | `error` | string or null | `"<ExceptionName>: <message>"` on errors. Redacted on every event with the string patterns (§5.3). |
 | `fault` | object or null | The fault descriptor that fired. Not redacted. On a tool event, `applied: false` marks an armed fault that was not applied: the output fault had nothing to change, the tool raised, or (proxy) the call was in a batch or had no `id`. |
 | `mutating` | boolean | Optional, tool events only, written only when a bool is given. `false` marks a read-only call. Absent means mutating. |
@@ -162,10 +162,10 @@ For a tool event, `status` records whether the effect committed, and `error` rec
 | `status` | Meaning | `@ac.tool` records it when | `mcp-proxy` records it when |
 |---|---|---|---|
 | `ok` | The effect committed | The function returned | A result without `isError: true` |
-| `error` | It did not commit | `timeout_before_commit`, a refused connection, a connect or pool timeout (`ConnectTimeout`, `ConnectionTimeout`, `PoolTimeout`), or any other exception not listed below | `isError: true`, a rejection code (-32700, -32600, -32601, -32602), or `timeout_before_commit` |
-| `unknown` | It may or may not have committed | `TimeoutError` or a class with `Timeout` in its name, `asyncio.CancelledError`, `KeyboardInterrupt`, or a `ConnectionError` other than refused | No response, a call without an `id`, a client-cancelled call that did not succeed, or any other JSON-RPC error |
+| `error` | It did not commit | `timeout_before_commit`, a refused connection, a connect or pool failure (`ConnectError`, `ConnectTimeout`, `ConnectionTimeout`, `PoolTimeout`), or any other exception not listed below | `isError: true`, a rejection code (-32700, -32600, -32601, -32602), or `timeout_before_commit` |
+| `unknown` | It may or may not have committed | `TimeoutError` or a class with `Timeout` in its name, `asyncio.CancelledError`, `KeyboardInterrupt`, a `ConnectionError` other than refused, a class named `ConnectionError`, `ReadError`, `WriteError` or `RemoteProtocolError`, or an exception that wraps one of these | No response, a call without an `id`, a client-cancelled call that did not succeed, or any other JSON-RPC error |
 
-Only the exception that reaches the decorator counts. A timeout wrapped in another exception is `error` (doc 03 §6).
+"Wraps" means `BaseExceptionGroup` members, `__cause__` and `__context__`, followed with cycle protection (unreleased). Three rules bound it. Below a never-sent error, the chain is the same failure seen from lower layers, so only `ReadError`, `WriteError`, `RemoteProtocolError`, `ReadTimeout`, `ReadTimeoutError` or `WriteTimeout` count there. A context that differs from the explicit cause, or one behind an OS error, is a separate failure and is judged in full. An exception the caller was already handling when it made the call is not counted through `__context__`. Doc 03 §6 lists what this misses.
 
 Values `@ac.tool` cannot turn into JSON (cycles, non-string keys) are stored as `[UNRECORDABLE <type>]`. A proxy tool event stores `structuredContent` as `outputs`, or `{"content": [...]}` when there is none. In that content, a text block holding a JSON object or array is recorded parsed and redacted. A lone text block holding a JSON object is recorded as that object, so it becomes `outputs`. A `poisoned_doc` result is also marked `poisoned: true` in the trace.
 
@@ -215,7 +215,7 @@ Size cap: when a line exceeds 65,536 bytes (`DETAIL_MAX_BYTES`), `detail` is rep
 | A string mapping key holds an email, card or token shape | The key is scrubbed like any string. Keys that become equal get `#2`, `#3` |
 | Email shape inside a string (local part up to 256 characters, domain 255, last label 63) | `redacted@example.com` |
 | Digit run of 13 to 19 digits (spaces or dashes allowed) that passes a Luhn check | `4111111111111111`. A run that fails Luhn is left alone |
-| JWT-shaped string (`eyJ…`.`…`.`…`) or a cloud-token shape | `[REDACTED]` |
+| JWT-shaped string (`eyJ…`.`…`.`…`) or a cloud-token shape, including `sk_live_`, `sk_test_`, `pk_live_`, `pk_test_` and `rk_live_` keys | `[REDACTED]` |
 
 Redaction recurses through dicts and lists. The SDK redacts `inputs`, `outputs` and `error`, not the `fault` field. Key names are not matched inside a string, so an `error` message, or a JSON string a tool returns through the SDK, is only scrubbed for the email, card and token shapes. The proxy parses a text block that holds a JSON object or array before redacting it. `TraceWriter` redacts `tool`, `args`, `injector_event`, `policy_decision` and `detail`.
 
@@ -299,7 +299,8 @@ Ingestion is idempotent on `event_id`. Run detail returns events sorted by `seq`
 | `load_state_snapshot` | Readable JSON object | `TraceCorruptError`, exit 3. |
 | `run_verifiers` | Each invariant id is a string or `{"id": ...}`. Known id. Verifier returns a `Verdict` whose `invariant_id` equals the requested id | `UnknownVerifierError` (exit 2) or `VerifierError` (exit 3). |
 | Built-in verifiers | Trace is a list of objects. `NoLostUpdate` also needs `state` to be an object | `VerifierError`, exit 3. |
-| `FreshWriteOnly` | A write that otherwise passes has a readable answer: outputs that are an object, or empty with `status: ok` | `VerifierError`, exit 3. |
+| `FreshWriteOnly` | A write that otherwise passes has a readable answer: outputs that are an object, or `{}` with `status: ok`. `0`, `false`, `""` and `[]` are not readable | `VerifierError`, exit 3. |
+| `ExactlyOnce` | The trace holds SDK events, and no group of several calls that would pass has a redaction placeholder in its key or inputs | `VerifierError`, exit 3. |
 | `TraceWriter.write` | `outcome` in the allowed set, `step >= 0`, `latency >= 0`, `ts_virtual` non-decreasing | `ValueError`. |
 | `validate_fault_entry` | Known kind, known params, required params present | `UnknownFaultError`. |
 | `load_rules` | Readable YAML or JSON mapping, `rules/v1` JSON Schema, every fault known to the catalog | `RulesError`. `mcp-proxy` exits 2. |

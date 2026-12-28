@@ -25,9 +25,40 @@ Not on PyPI yet. Use a source checkout.
 - Checkout reference workflow in `examples/checkout/`: the naive agent fails, the
   fixed one passes. CI runs both.
 - Windows in the CI matrix, beside Ubuntu.
+- `tool_succeeded:<tool>` invariant (`agentcrash.ToolSucceeded`): passes only when
+  a call of the tool succeeded (`status: ok`, or `outcome: success` in a
+  `TraceWriter` file).
+- `exactly_once:<tool>[,key=<json-pointer>]` invariant (`agentcrash.ExactlyOnce`):
+  each operation on the tool has exactly one committed call. The key defaults to
+  `/inputs/idempotency_key`; calls without it are grouped by their inputs. It
+  needs SDK events.
+
+### Breaking
+
+- `configure_faults` and `configure_faults_from_scenario` raise
+  `injector.UnknownFaultError` for an unknown fault kind or param name. Before,
+  the fault was armed and did nothing, or the param was ignored. This applies
+  with `AGENTCRASH_DISABLED=1` too.
+
+  | Before | Now |
+  |---|---|
+  | A misspelled kind or param name | Fix the name (see `injector.FAULT_CATALOG`) |
+  | `record` in a `concurrent_update` fault | Use `key` |
+  | Your own extra entries in a fault descriptor | Keep them outside the descriptor |
 
 ### Changed
 
+- A tool result of `False`, `0`, `""` or `[]` is recorded as itself, not as `{}`.
+  `None` is still `{}`. `make_event` does the same with `outputs`.
+  `fresh_write_only` now exits 3 for a versioned write that returned one of
+  these and showed no conflict. Traces recorded earlier verify and judge as
+  before.
+- `@ac.tool` also records `unknown` when the exception wraps an unknown-outcome
+  one (exception group member, `__cause__` or `__context__`), and for a
+  client-library class named `ConnectionError`, `ReadError`, `WriteError` or
+  `RemoteProtocolError`. `ConnectError`, `ConnectTimeout`, `PoolTimeout` and a
+  refused connection stay `error`. An exception the caller was already handling
+  when it made the call is not counted.
 - `duplicate_mutating_effect` skips tool events marked `mutating: false`.
   Unmarked events count as mutating, as before.
 - `run_start` now carries the run manifest, so its `inputs` is no longer empty.
@@ -68,6 +99,9 @@ Not on PyPI yet. Use a source checkout.
 - `mcp-proxy` parses and redacts JSON held in text blocks. A lone text block
   holding a JSON object is recorded as the outputs.
 - `fresh_write_only` crashed on a tool event whose outputs were not an object.
+- `sk_live_`, `sk_test_`, `pk_live_` and `pk_test_` keys were written to traces
+  unredacted. They and `rk_live_` keys are now redacted, and `scan_pii` flags
+  `rk_live_`.
 - The OpenTelemetry install hint named the wrong package and an `otel` extra that
   does not exist.
 - The example agent in `examples/minimal_agent/` never fired its fault.

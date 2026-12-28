@@ -54,7 +54,7 @@ asks (PRD Appendix B). They are not an open roadmap item.
 | `src/agentcrash/tracer.py` | `TraceWriter`, `verify_chain`, `compute_run_id`, `redact` | Rarely; schema is stable |
 | `src/agentcrash/clock.py` | `VirtualClock` | Rarely |
 | `src/agentcrash/_registry.py` | `Verdict`, `Verifier` protocol, `register`, `get` | Verifier work |
-| `src/agentcrash/invariants.py` | `RequiredStep`, `DuplicateMutatingEffect` | Verifier work |
+| `src/agentcrash/invariants.py` | `RequiredStep`, `DuplicateMutatingEffect`, `ToolSucceeded`, `ExactlyOnce` | Verifier work |
 | `src/agentcrash/verifiers.py` | `FreshWriteOnly`, `NoLostUpdate`, `run_verifiers`, loaders | Verifier work |
 | `src/agentcrash/evaluate.py` | `evaluate_trace`, `compare_reports` | Verifier work |
 | `src/agentcrash/policy.py` | `policy/v1`, `policy_patch/v1` (RFC 7396), `diff_policies`, `fetch_live_patch` | Policy work |
@@ -131,7 +131,8 @@ unless `AGENTCRASH_STORAGE=memory` or `AGENTCRASH_DB_URL` is a Postgres URL.
 Exit codes: 0 PASS, 1 FAIL or PII leak, 2 usage or config error, 3 corrupt
 trace. Built-in invariants are auto-registered:
 `duplicate_mutating_effect`, `fresh_write_only`, `no_lost_update`,
-`required_step:<name>`. Anything else needs `--plugin`.
+`required_step:<name>`, `tool_succeeded:<tool>`,
+`exactly_once:<tool>[,key=<pointer>]`. Anything else needs `--plugin`.
 
 Example output (from the setup guide's naive checkout run):
 

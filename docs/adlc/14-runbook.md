@@ -131,7 +131,8 @@ python -m agentcrash check --trace run.jsonl --invariant required_step:charge --
 ```
 
 Built-in invariant ids: `duplicate_mutating_effect`, `fresh_write_only`,
-`no_lost_update`, `required_step:<name>`.
+`no_lost_update`, `required_step:<name>`, `tool_succeeded:<tool>`,
+`exactly_once:<tool>[,key=<pointer>]`.
 
 ## 5. Control plane (optional demo segment)
 

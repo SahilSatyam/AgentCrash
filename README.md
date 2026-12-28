@@ -141,12 +141,21 @@ It prints `naive FAIL`, then `fixed PASS`.
   client library's own timeout class will not catch it.
 - If your function raises, the exception reaches your code unchanged. The event
   is `unknown` (may or may not have committed) for a timeout, a cancellation or a
-  connection error other than refused. A connect or pool timeout, and any other
-  exception, is `error`. `duplicate_mutating_effect` counts `unknown` like `ok`.
+  connection error other than refused, including a client library's
+  `ConnectionError`, `ReadError`, `WriteError` or `RemoteProtocolError`, and for
+  an exception that wraps one of these (exception group, `__cause__` or
+  `__context__`). `ConnectError`, `ConnectTimeout`, `PoolTimeout`, a refused
+  connection and any other exception are `error`. `duplicate_mutating_effect` and
+  `exactly_once` count `unknown` as possibly committed.
+- `ok` means your function returned. The return value is not read, so a tool that
+  returns an error instead of raising counts as a success.
+- `configure_faults` raises `UnknownFaultError` for a fault kind or param name it
+  does not know.
 - `@ac.tool(name, mutating=False)` marks a read. `duplicate_mutating_effect`
   skips it. `record_tool` accepts `mutating=False` too.
 - `@ac.tool(name, untrusted_output=True)` marks the output as untrusted. No
   built-in invariant reads the flag yet.
+- To check that a tool worked, use `tool_succeeded:payments.charge`.
 - With no open step, the decorator opens one named after the tool, so
   `required_step:payments.charge` finds the call. It shows an attempt, not a
   success. `required_step:charge` needs an explicit `with run.step("charge"):`.
@@ -194,8 +203,8 @@ tools:
 - It speaks stdio only. Streamable HTTP is not supported.
 - The `--trace-out` file is overwritten each time the proxy starts.
 - It launches the command you give it, with your permissions.
-- Each step is named after its tool. `required_step:payments.charge` shows that
-  the call was attempted, not that it succeeded.
+- Use `tool_succeeded:payments.charge` to check that the call worked.
+  `required_step:payments.charge` only shows that it was attempted.
 - The client may not activate your virtual environment. Give it the full path of
   the Python that has AgentCrash installed.
 
@@ -208,15 +217,31 @@ The [checkout example](examples/checkout/README.md) runs the proxy end to end.
 
 ```bash
 python -m agentcrash check --trace run.jsonl \
-  --invariant duplicate_mutating_effect --invariant required_step:payments.charge
+  --invariant "tool_succeeded:payments.charge" \
+  --invariant "exactly_once:payments.charge,key=/inputs/order_id"
 ```
 
 Exit code 0 is PASS, 1 is FAIL, 2 is a usage or config error, and 3 is a corrupt
 trace or one a verifier cannot judge. `--format json`, `--report-out`,
-`--verify-chain` and `--scan-pii` are also available.
+`--verify-chain` and `--scan-pii` are also available. Quote ids that hold a
+comma: PowerShell splits them otherwise.
 
-`required_step:<name>` passes when the step or tool was only attempted. Do not
-use it as proof that a tool succeeded.
+| Invariant | Passes when |
+|---|---|
+| `tool_succeeded:<tool>` | At least one call of the tool succeeded |
+| `exactly_once:<tool>[,key=<json-pointer>]` | Each operation on the tool committed exactly once |
+| `duplicate_mutating_effect` | No two calls that may have committed share a tool and inputs |
+| `fresh_write_only[:<tool>,...]` | Every write sent an expected version and saw no conflict |
+| `no_lost_update` | Every injected rival update is still in the `--state` snapshot |
+| `required_step:<name>` | The step or tool was attempted. It is not proof of success |
+
+`exactly_once` groups the tool's calls by the value at `key`, which defaults to
+`/inputs/idempotency_key`. A call without that value is grouped by its inputs,
+and the evidence says so. A group fails when more than one call may have
+committed (`ok` or `unknown`), or when none succeeded. Calls marked
+`mutating=False` are skipped, and a tool that was never called passes: add
+`tool_succeeded` if it must run. It exits 3 on a trace without SDK events, and
+when redaction makes two different operations look alike.
 
 ## What you get
 
@@ -225,7 +250,7 @@ use it as proof that a tool succeeded.
 | SDK (`AgentCrash`) | `@ac.tool`, `run` / `step` / `record_tool` / `maybe_fault`; sync and async; no-op when `AGENTCRASH_DISABLED=1` |
 | Fault injection | Seeded and reproducible; fires on a named boundary and call number. Kinds: `timeout_after_commit`, `timeout_before_commit`, `concurrent_update`, `poisoned_doc` |
 | Traces | Versioned events, `prev_hash` chain, optional HMAC, secrets and PII redacted at write time |
-| Invariants | Pure `(trace, state) -> Verdict`; built-ins `required_step:<step>`, `duplicate_mutating_effect`, `fresh_write_only:<tools>`, `no_lost_update`; register your own |
+| Invariants | Pure `(trace, state) -> Verdict`; built-ins `tool_succeeded:<tool>`, `exactly_once:<tool>`, `duplicate_mutating_effect`, `fresh_write_only:<tools>`, `no_lost_update`, `required_step:<step>`; register your own |
 | MCP proxy | `agentcrash mcp-proxy`: record and fault a stdio MCP server's tool calls |
 | `agentcrash check` | Judge a JSONL trace; JSON output, exit codes, `--plugin` for your invariants |
 | Recovery policy | `policy/v1` YAML and RFC 7396 merge patches; a model may propose a patch if you opt in, and it is schema-checked |
@@ -240,14 +265,15 @@ use it as proof that a tool succeeded.
   named `key`, `put("order-1", "paid")` then `put("order-2", "paid")` is reported
   as a duplicate. Name it `record_id` or similar.
 - `required_step:<name>` passes when the step or tool was only attempted, even if
-  the tool never ran, for example under `timeout_before_commit`. It is not proof
-  that a tool succeeded.
-- A write that sent `expected_version` and returned `False`, `0`, `""` or `[]` is
-  recorded with `outputs: {}`, so `fresh_write_only` passes it. Return
-  `{"conflict": True}` for a version conflict.
-- A timeout wrapped in another exception (including `ExceptionGroup`),
-  `requests.ConnectionError` and `httpx.ReadError` are recorded as `error`, not
-  `unknown`. A retry after one of them can PASS.
+  the tool never ran, for example under `timeout_before_commit`. Use
+  `tool_succeeded:<tool>` for success.
+- `exactly_once` sees operations only through the key or the inputs. A retry with
+  a new idempotency key or a changed argument counts as a new operation and can
+  pass, and so can a keyed call repeated without its key. Pick a `key` that names
+  the intent, such as an order id.
+- The status comes from exception types and class names. A failure after sending
+  that has another name, such as aiohttp's `ServerDisconnectedError`, is
+  recorded as `error`, so a retry after it can PASS.
 - `@ac.tool` calls made in a plain thread or `run_in_executor` are not recorded,
   and the trace does not report them. Check `ac.unrecorded_calls`.
 - An argument whose text form holds a memory address, such as an object with no
@@ -320,7 +346,7 @@ Upgrading from 0.2? See [CHANGELOG.md](CHANGELOG.md) for the migration table.
 
 | Variable | Effect |
 |---|---|
-| `AGENTCRASH_DISABLED=1` | Every SDK call becomes a no-op passthrough |
+| `AGENTCRASH_DISABLED=1` | Every SDK call becomes a no-op passthrough. `configure_faults` still refuses an unknown fault |
 | `AGENTCRASH_API_TOKENS` | Comma-separated bearer tokens required on `/v1/*`; empty = loopback mode |
 | `AGENTCRASH_LLM_BASE_URL` | Opt-in: send failing traces to an OpenAI-compatible `/chat/completions` endpoint for a candidate policy patch |
 | `AGENTCRASH_LLM_API_KEY` | Bearer token for that call; sent as a header only, never traced |

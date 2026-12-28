@@ -181,7 +181,7 @@ python -m agentcrash serve --port 8901
 | Symptom | Fix |
 |---|---|
 | `cannot import name 'InjectedTimeout'` | The installed package is the 0.4.0 release. Install from a source checkout (section 2) |
-| `unknown invariant '...'` | Built-ins are `duplicate_mutating_effect`, `fresh_write_only[:<tool>,...]`, `no_lost_update`, `required_step:<name>`; anything else needs `--plugin` |
+| `unknown invariant '...'` | Built-ins are `duplicate_mutating_effect`, `fresh_write_only[:<tool>,...]`, `no_lost_update`, `required_step:<name>`, `tool_succeeded:<tool>`, `exactly_once:<tool>[,key=<pointer>]`; anything else needs `--plugin` |
 | Fault never fires | Pass `fault_injection=True` and make the name in `configure_faults` match the `@ac.tool` name or the `maybe_fault` argument |
 | `required_step:charge` fails although the tool ran | Without an explicit step the step is named after the tool. Use `required_step:payments.charge`, or open `run.step("charge")` |
 | A call is missing from the trace | It ran outside a run, for example on a new plain thread or in `run_in_executor`. `ac.unrecorded_calls` counts these |

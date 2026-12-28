@@ -72,10 +72,14 @@ Built-in invariant ids, registered automatically:
 |---|---|---|
 | `duplicate_mutating_effect` | SDK events (`kind == "tool"`, `status` `ok` or `unknown`, `mutating` not `false`) | No tool has two such calls with identical `inputs`. Evidence marks `(outcome unknown)`. |
 | `required_step:<name>` | any event `step` | At least one event has `step == <name>`. An attempt is enough, so it does not prove that a tool ran or succeeded. |
-| `fresh_write_only`, `fresh_write_only:<tool>[,<tool>]` | SDK events (`kind == "tool"`: `inputs.op`, `inputs.expected_version`, `outputs.version_conflict` or `outputs.conflict`) or `TraceWriter` envelopes (`args.op`, `detail.data`) | Every write (`op` is `write` or absent; SDK `status` `ok` or `unknown`) to the named tools (default `key_value_store`) sent an `expected_version` and got no conflict. If none fails but one has outputs that cannot be read (non-empty and not an object, or empty with `status: unknown`), it exits 3. With no matching write it passes and says `nothing to judge (vacuous)`. |
+| `tool_succeeded:<tool>` (unreleased) | SDK events (`kind == "tool"`) or `TraceWriter` envelopes (`detail.phase` absent or `tool_result`) | At least one call of the tool has `status: ok` (SDK) or `outcome: success` (envelope). `error`, `unknown`, `timeout` and no call at all FAIL. Evidence names the attempts. Exactly one tool name. |
+| `exactly_once:<tool>[,key=<json-pointer>]` (unreleased) | SDK events (`kind == "tool"`, `mutating` not `false`) | Calls are grouped by the value at `key` (default `/inputs/idempotency_key`; missing or null: by `inputs`, and the evidence says so). Every group has exactly one call that may have committed (any `status` but `error`) and it is `ok`. No calls: passes, `nothing to judge (vacuous)`. It exits 3 on a trace with no SDK events, or when a group of several calls would pass but holds a redaction placeholder. |
+| `fresh_write_only`, `fresh_write_only:<tool>[,<tool>]` | SDK events (`kind == "tool"`: `inputs.op`, `inputs.expected_version`, `outputs.version_conflict` or `outputs.conflict`) or `TraceWriter` envelopes (`args.op`, `detail.data`) | Every write (`op` is `write` or absent; SDK `status` `ok` or `unknown`) to the named tools (default `key_value_store`) sent an `expected_version` and got no conflict. If none fails but one has outputs that cannot be read (not an object, `False`, `0`, `""` and `[]` included, or empty with `status: unknown`), it exits 3. With no matching write it passes and says `nothing to judge (vacuous)`. |
 | `no_lost_update` | SDK `fault` events (`kind: concurrent_update`, `key`, `updates`) or envelope `injector_event`, plus `state.record_versions` | Every rival value survives in the final state. Vacuous pass with no rival writer; a rival writer with no `record_versions` in `--state` exits 3. |
 
 A plugin imported with `--plugin` may override any built-in id.
+
+In a parametric id, an argument containing `=` is a named parameter and any other one is a tool name. Quote ids that hold a comma: PowerShell splits them otherwise. For `tool_succeeded` and `exactly_once`, a missing tool, an extra argument, an unknown or repeated named parameter and a malformed pointer exit 2 (`E_CONFIG`) with a hint naming the problem. The report id is the string as given.
 
 Order of operations: validate `--invariant` -> register built-ins -> import plugins -> load trace -> load state -> run verifiers -> write report -> PII scan -> print results. The report is written before the PII scan runs.
 
@@ -95,7 +99,7 @@ With `--scan-pii` a `PII scan: clean (<files>)` line or a hit list (`<file>:<lin
 |---|---|---|
 | 0 | OK | Verdict `PASS` (and PII scan clean if requested). |
 | 1 | VERDICT_FAIL | Verdict `FAIL`, or `--scan-pii` found a raw PII hit (`E_PII_LEAK`). |
-| 2 | USAGE | `E_CONFIG`: no `--invariant`, unknown invariant id, plugin import failure, trace file or state file not found, or argparse usage error. |
+| 2 | USAGE | `E_CONFIG`: no `--invariant`, unknown or malformed invariant id, plugin import failure, trace file or state file not found, or argparse usage error. |
 | 3 | CORRUPT | `E_TRACE_CORRUPT`: trace or state unreadable, invalid JSON, empty trace, non-object event, or a verifier raised `VerifierError`. |
 
 `cli.py` also defines `EXIT_POLICY_REJECTED = 4` and `EXIT_RUNABORTED = 5` as shared constants for host CLIs. `check` and `serve` never return them.
@@ -210,7 +214,8 @@ class AgentCrash:                           # (top)
     def workflow(self, name: str | None = None) -> Callable   # decorator, sync and async
     def tool(self, name: str, *, mutating: bool | None = None,
              untrusted_output: bool = False) -> Callable      # decorator, sync and async; unreleased
-    def configure_faults(self, faults: dict[str, dict[str, Any]]) -> None
+    def configure_faults(self, faults: dict[str, dict[str, Any]]) -> None   # raises UnknownFaultError
+    def configure_faults_from_scenario(self, scenario: dict) -> None        # raises UnknownFaultError
     def trace(self, run_id: str) -> list[dict[str, Any]]
     exporter: _Exporter    # .flush(), .drain(), counters .sent .failed .dropped
     unrecorded_calls: int  # @ac.tool calls made outside a run of this instance; unreleased
@@ -241,9 +246,10 @@ class FaultPolicy:                          # (top)
 Contract:
 
 - No SDK call raises into host code for export or recording problems. Exceptions raised by the host inside a `run` or `step` propagate unchanged and are recorded as `status="error"`.
-- The one exception raised on purpose is `InjectedTimeout`, by an `@ac.tool` call under `timeout_after_commit` (the function ran; event `status: ok`) or `timeout_before_commit` (the function did not run; `status: error`).
+- Configuration errors do raise: `configure_faults` and `configure_faults_from_scenario` refuse an unknown fault kind or param name with `injector.UnknownFaultError`, also in disabled mode, and keep the faults armed before. The rules-file `as` is accepted and required params are not demanded (unreleased).
+- At call time, the one exception raised on purpose is `InjectedTimeout`, by an `@ac.tool` call under `timeout_after_commit` (the function ran; event `status: ok`) or `timeout_before_commit` (the function did not run; `status: error`).
 - `@ac.tool` records in the innermost open run of its own instance, inside the open step or else a step named after the tool. With no run, it calls the function, records nothing, counts the call in `unrecorded_calls` and warns once on stderr. Plain threads and `run_in_executor` do not inherit the run; asyncio tasks do. With no explicit step open, a tool called inside another tool gets its own step.
-- `@ac.tool` applies `poisoned_doc` and `concurrent_update` to a copy of the return value. An exception from the function is recorded and re-raised unchanged. Its event is `unknown` for a timeout, cancellation or connection error other than refused, and `error` otherwise, including connect and pool timeouts (doc 06 section 5.1).
+- `@ac.tool` applies `poisoned_doc` and `concurrent_update` to a copy of the return value. An exception from the function is recorded and re-raised unchanged. Its event is `unknown` for a timeout, cancellation or connection error other than refused, including wrapped ones and client-library classes of those names, and `error` otherwise, including connect and pool timeouts (doc 06 section 5.1).
 - A sync tool that returns an awaitable is recorded after the caller awaits it. One never awaited leaves no tool event.
 - Arguments bound by `functools.partial` are recorded. Dataclass, NamedTuple and `model_dump` values are recorded as dicts; the caller gets the original object.
 - `error` is redacted on every event.
@@ -260,7 +266,7 @@ Contract:
 SCHEMA_VERSION = 1
 def make_event(*, event_id, run_id, project, workflow, step=None, kind, status="ok",
                seq, tool=None, inputs=None, outputs=None, error=None, fault=None,
-               parent_step=None) -> dict[str, Any]     # (top)
+               parent_step=None) -> dict[str, Any]     # (top) only outputs=None becomes {}
 def validate_event(event: dict[str, Any]) -> list[str]  # (top) empty list means valid
 ```
 
@@ -287,6 +293,7 @@ KNOWN_FAULT_KINDS = ("timeout_after_commit", "timeout_before_commit",
                      "poisoned_doc", "concurrent_update")
 FAULT_CATALOG: tuple[dict, ...]
 def catalog_entry(kind: str) -> dict
+def check_fault_names(kind: object, params: object) -> dict      # kind and param names only; unreleased
 def validate_fault_entry(kind: object, params: object) -> dict    # raises UnknownFaultError
 class FaultSchedule:
     def __init__(self, faults: list[dict], rng=None)
@@ -344,6 +351,12 @@ register_verifier(RefundLimit())
 ```python
 class RequiredStep:               # (top)  id = "required_step:<step>"
     def __init__(self, step: str) -> None
+class ToolSucceeded:              # (top)  id = "tool_succeeded:<tool>"; unreleased
+    def __init__(self, tool: str, *, id: str | None = None) -> None
+class ExactlyOnce:                # (top)  id = "exactly_once:<tool>[,key=<pointer>]"; unreleased
+    def __init__(self, tool: str, key: str = "/inputs/idempotency_key", *,
+                 id: str | None = None) -> None   # ValueError on a malformed pointer
+def resolve_pointer(document, pointer: str) -> Any   # agentcrash.invariants; None if unresolved
 class DuplicateMutatingEffect: ...   # (top)  id = "duplicate_mutating_effect"
 class FreshWriteOnly:             # agentcrash.verifiers  id = "fresh_write_only"
     def __init__(self, tools: tuple[str, ...] | list[str] | None = None, *,
