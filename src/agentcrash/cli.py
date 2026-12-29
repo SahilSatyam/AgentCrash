@@ -1,8 +1,9 @@
-"""AgentCrash core command-line entry point: ``check``, ``serve`` and ``mcp-proxy``.
+"""AgentCrash core command-line entry point.
 
 ``check`` verifies registry invariants against an SDK-schema JSONL trace;
 ``serve`` runs the loopback control plane (Lab + ``/v1`` API);
-``mcp-proxy`` records a stdio MCP server's tool calls and injects faults.
+``mcp-proxy`` records a stdio MCP server's tool calls and injects faults;
+``intercept`` runs a Python child with its ``httpx2`` calls recorded.
 
 Host-owned commands (``run`` / ``diagnose`` / ``replay``) live in the
 host's own CLI and reuse the shared helpers below (exit codes, :class:`ConfigError`,
@@ -473,19 +474,80 @@ def cmd_mcp_proxy(argv: list[str]) -> int:
         return fail(str(exc))
 
 
+_INTERCEPT_USAGE = (
+    "intercept [--rules R] --trace-out T [--seed N] [--workflow W] "
+    "[--project P] -- <python command...>"
+)
+
+
+def cmd_intercept(argv: list[str]) -> int:
+    """Execute ``agentcrash intercept``; return the child's exit code."""
+    from agentcrash.http_intercept import InterceptConfigError, run_launcher
+    from agentcrash.rules import RulesError
+
+    split = argv.index("--") if "--" in argv else len(argv)
+    options, command = argv[:split], argv[split + 1 :]
+    parser = argparse.ArgumentParser(
+        prog="agentcrash intercept",
+        usage=f"agentcrash {_INTERCEPT_USAGE}",
+        description="Run a Python child with its httpx2 calls recorded and faulted. "
+        "The child needs no AgentCrash code.",
+    )
+    parser.add_argument("--rules", help="rules/v1 file (YAML or JSON): faults and tool mappings")
+    parser.add_argument(
+        "--trace-out",
+        required=True,
+        help="JSONL trace to write; an existing file is overwritten",
+    )
+    parser.add_argument(
+        "--seed", type=int, help="seed recorded in the trace; overrides the rules file"
+    )
+    parser.add_argument(
+        "--workflow",
+        default="http-intercept",
+        help="workflow name in the trace (default: http-intercept)",
+    )
+    parser.add_argument(
+        "--project", default="default", help="project name in the trace (default: default)"
+    )
+    args, extra = parser.parse_known_args(options)
+
+    def fail(hint: str) -> int:
+        print(f"agentcrash intercept: E_CONFIG: {hint}", file=sys.stderr)
+        return EXIT_USAGE
+
+    if not command:
+        return fail("no child command: put it after --")
+    if extra:
+        return fail(f"unrecognized arguments before --: {' '.join(extra)}")
+    try:
+        return run_launcher(
+            command,
+            args.trace_out,
+            rules_path=args.rules,
+            seed=args.seed,
+            workflow=args.workflow,
+            project=args.project,
+        )
+    except (RulesError, InterceptConfigError, OSError) as exc:
+        return fail(str(exc))
+
+
 def main(argv: list[str] | None = None) -> int:
-    """Dispatch subcommands: check, serve, mcp-proxy."""
+    """Dispatch subcommands: check, serve, mcp-proxy, intercept."""
     raw = list(sys.argv[1:] if argv is None else argv)
     # Arguments after ``--`` belong to the server command that mcp-proxy launches.
     if "--version" in (raw[: raw.index("--")] if "--" in raw else raw):
         print(f"agentcrash {__version__}")
         return EXIT_OK
     if not raw or raw[0] in ("-h", "--help"):
-        print("usage: agentcrash [--version] {check, serve, mcp-proxy} ...")
+        print("usage: agentcrash [--version] {check, serve, mcp-proxy, intercept} ...")
         print("  check: verify registry invariants against an SDK trace")
         print("  serve: run the control plane (Lab + /v1 API, local only)")
         print(f"  {_MCP_PROXY_USAGE}:")
         print("    record a stdio MCP server's tool calls and inject faults")
+        print(f"  {_INTERCEPT_USAGE}:")
+        print("    record and fault a Python child's httpx2 calls")
         return EXIT_OK if raw else EXIT_USAGE
     command, rest = raw[0], raw[1:]
     if command == "check":
@@ -494,6 +556,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_serve(rest)
     if command == "mcp-proxy":
         return cmd_mcp_proxy(rest)
+    if command == "intercept":
+        return cmd_intercept(rest)
     print(f"agentcrash: unknown command {command!r}", file=sys.stderr)
     return EXIT_USAGE
 
