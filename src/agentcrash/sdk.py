@@ -203,15 +203,18 @@ def _result_of(out: Any) -> dict[str, str]:
     return {"value": str(redact(_snapshot(out)))[:2000]}
 
 
-def _manifest_fault(spec: Any) -> Any:
-    """One armed fault descriptor, scrubbed for the run manifest.
+def _scrubbed_fault(spec: Any) -> Any:
+    """One fault descriptor, scrubbed for the run manifest or an event.
 
-    Its ``key`` names a record, not a secret, so the ``*key*`` rule skips it.
+    ``key`` and ``fixture_key`` name records, not secrets, so the ``*key*`` rule
+    skips them.
     """
     spec = _snapshot(spec)
     clean = redact(spec)
-    if isinstance(spec, dict) and "key" in spec:
-        clean["key"] = redact(spec["key"])
+    if isinstance(spec, dict):
+        for name in ("key", "fixture_key"):
+            if name in spec:
+                clean[name] = redact(spec[name])
     return clean
 
 
@@ -969,7 +972,7 @@ class AgentCrash:
             "version": __version__,
             "source": self.source,
             "seed": self.config.seed,
-            "faults": {str(name): _manifest_fault(spec) for name, spec in (armed or {}).items()},
+            "faults": {str(name): _scrubbed_fault(spec) for name, spec in (armed or {}).items()},
             "declared_tools": _snapshot(self.config.declared_tools or []),
         }
 
@@ -1012,7 +1015,7 @@ class AgentCrash:
             inputs=recorded,
             outputs=None if outputs is None else redact(outputs),
             error=None if error is None else redact(_snapshot(error)),
-            fault=fault,
+            fault=None if fault is None else _scrubbed_fault(fault),
         )
         # Optional fields are absent unless set, so older traces hash the same.
         if isinstance(mutating, bool):

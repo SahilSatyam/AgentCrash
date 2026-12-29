@@ -52,6 +52,10 @@ Not on PyPI yet. Use a source checkout.
 
 ### Changed
 
+- `duplicate_mutating_effect` and `exactly_once` compare whole numbers by value,
+  so a retry that sends `200.0` where the first call sent `200` is the same call.
+- The fault descriptor on `fault` and `tool` events is redacted like the run
+  manifest. Before, a fault `payload` was written to the trace as armed.
 - A tool result of `False`, `0`, `""` or `[]` is recorded as itself, not as `{}`.
   `None` is still `{}`. `make_event` does the same with `outputs`.
   `fresh_write_only` now exits 3 for a versioned write that returned one of

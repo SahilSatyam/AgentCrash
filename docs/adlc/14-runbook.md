@@ -16,7 +16,7 @@
 | Demo scenario | Checkout example from `docs/setup.md` section 3: `timeout_after_commit` on `payments.charge`, then a blind retry |
 | Logs | Console output, `reports\*.verdict.json`, the trace file, and `agentcrash.db` if `serve` was used |
 | Proxy segment | Optional, section 3.1 |
-| Not built | Real-agent run, `bundle`, `verify` |
+| Not built | `bundle`, `verify` |
 | Escalation | Tech lead, then whoever owns the touched module (section 11) |
 
 ## 2. Setup (once per machine; rehearse twice before a demo)

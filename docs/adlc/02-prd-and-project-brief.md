@@ -103,7 +103,7 @@ Other shipped targets, also owned by doc 12: 100-step trace at most 2 MB (measur
 
 In the 0.4.0 package: SDK, four fault kinds, four built-in invariants plus plugins, tracer, optional HMAC, OpenTelemetry-compatible span dicts with no extra required dependency, seeded fuzzer on `check --fuzz`, policy schemas and merge patch, control plane (SQLite WAL default), `check` and `serve`.
 
-Specified for 0.5.0 and not in 0.4.0, in PRD order: V0 docs and decorator (done, unreleased), V1 MCP proxy and HTTP interceptor plus two reference workflows (the MCP proxy, HTTP interceptor and checkout workflow are built and unreleased; the real-agent run is not built), V2 three more faults and three more invariants with claims blocks plus JUnit and baseline gating, V3 bundle and `verify`. The ODRL workflow is one reference example through `--plugin` (FR-REF-3), and only if the validation gate allows it. ODRL logic does not re-enter `src/`.
+Specified for 0.5.0 and not in 0.4.0, in PRD order: V0 docs and decorator (done, unreleased), V1 MCP proxy and HTTP interceptor plus two reference workflows (built and unreleased, including the [real-agent run](../integration-logs/dspy-airline.md)), V2 three more faults and three more invariants with claims blocks plus JUnit and baseline gating, V3 bundle and `verify`. The ODRL workflow is one reference example through `--plugin` (FR-REF-3), and only if the validation gate allows it. ODRL logic does not re-enter `src/`.
 
 Cut from v1, with the trigger that would bring each item back: PRD Appendix B. That includes per-framework adapter packages, plugin entry-point discovery, LLM-layer faults, sweeps and pass^k, a control map to NIST or the EU AI Act, Ed25519 signing, and generic diagnose/replay.
 

@@ -1,7 +1,7 @@
 # ADLC Document Set - AgentCrash
 
 **Status:** Aligned to the PRD | **Owner:** Tech lead | **Baseline:** `agentcrash-core` 0.4.0
-**Product direction:** [`docs/PRD.md`](../PRD.md) (2026-12-15), target release 0.5.0. The owner replied `go` on the [implementation plan](../plans/0.5.0-core-implementation-plan.md). V0 is done and V1 is partly done, neither released.
+**Product direction:** [`docs/PRD.md`](../PRD.md) (2026-12-15), target release 0.5.0. The owner replied `go` on the [implementation plan](../plans/0.5.0-core-implementation-plan.md). V0 and V1 are done, neither released.
 **Lens:** ADLC (AI/Agentic Development Lifecycle) for a startup idea: problem, users, MVP, risks, costs. No corporate bureaucracy, no day-wise timelines.
 
 **Positioning.** AgentCrash gives a deterministic, re-runnable yes or no on what an agent did at its tool boundaries when those tools fail, with no model in the verdict. "Chaos engineering" stays as a technique in the description and as a PyPI keyword. It is not the headline.
@@ -19,7 +19,7 @@ Shipped surface in 0.4.0, one line each:
 - **CLI:** `agentcrash check` and `agentcrash serve` only (plus `--version`). `check` flags include `--verify-chain`, `--signing-key`, `--fuzz`, `--max-cases`, `--seed`, `--scan-pii`. Exit codes for `check`: 0 PASS, 1 FAIL or PII leak, 2 usage or config, 3 corrupt trace. On Windows, `python -m agentcrash` is equivalent to the console script.
 
 Built after 0.4.0 and not yet released: `@ac.tool`, `InjectedTimeout`, the `mutating` and `untrusted` event fields, the run manifest, `rules/v1`, `agentcrash mcp-proxy`, `agentcrash intercept` with the `httpx2` HTTP interceptor, the checkout reference workflow, Windows in CI, and the `tool_succeeded:<tool>` and `exactly_once:<tool>[,key=<pointer>]` verdict checks.
-Not shipped. The rest of the PRD's 0.5.0 work is specified and not built: the real-agent run, `rate_limit` / `stale_read` / `duplicate_delivery`, `bounded_retries` / `no_action_after_untrusted`, claims blocks, JUnit, `--baseline`, `agentcrash bundle` / `verify`, the ODRL conversion workflow. There is no per-framework adapter package.
+Not shipped. The rest of the PRD's 0.5.0 work is specified and not built: `rate_limit` / `stale_read` / `duplicate_delivery`, `bounded_retries` / `no_action_after_untrusted`, claims blocks, JUnit, `--baseline`, `agentcrash bundle` / `verify`, the ODRL conversion workflow. There is no per-framework adapter package.
 
 Features from the original prototype (scenario runner, `run`/`diagnose`/`replay` commands, model adapter, bundled domain demo) were removed in 0.3.0. See ADR-009 and `CHANGELOG.md`. Generic diagnose and replay stay on the PRD backlog until a user asks.
 
@@ -49,7 +49,7 @@ Forward plan, from the PRD.
 | Milestone | Scope | Exit | Status |
 |---|---|---|---|
 | V0 | FR-DOC-1..4, FR-INT-1, FR-INT-4 | Docs consistent with 0.4.0 and this positioning; decorator parity test passes | Done, unreleased |
-| V1 | FR-INT-2, FR-INT-3, FR-INT-5, FR-REF-1, FR-REF-2 | MCP and HTTP paths each produce a verdict; the real-agent integration log is written; then run the validation gate | Partly done, unreleased: MCP proxy, HTTP interceptor and checkout workflow. Not the real-agent run |
+| V1 | FR-INT-2, FR-INT-3, FR-INT-5, FR-REF-1, FR-REF-2 | MCP and HTTP paths each produce a verdict; the real-agent integration log is written; then run the validation gate | Done, unreleased: MCP proxy, HTTP interceptor, checkout workflow and the real-agent run ([integration log](../integration-logs/dspy-airline.md)). The validation gate has not run |
 | V2 | FR-FLT-1..3, FR-INV-1..4, FR-CI-1, FR-CI-2 | Every built-in invariant has a claims block; the CI example parses JUnit | Not started |
 | V3 | FR-EVD-1..3, FR-EVD-5, then FR-EVD-4 and FR-REF-3 if the gate allows | Bundle verifies offline; a one-byte trace change fails `verify` | Not started |
 

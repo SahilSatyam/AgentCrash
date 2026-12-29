@@ -38,6 +38,24 @@ def resolve_pointer(document: Any, pointer: str) -> Any:
     return document
 
 
+def _whole_numbers_as_ints(value: Any) -> Any:
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, dict):
+        return {key: _whole_numbers_as_ints(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_whole_numbers_as_ints(item) for item in value]
+    return value
+
+
+def _same_call_key(value: Any) -> str:
+    """Text that is equal for equal call values.
+
+    A model may write one number as ``200`` and then ``200.0`` on a retry.
+    """
+    return json.dumps(_whole_numbers_as_ints(value), sort_keys=True, default=str)
+
+
 class RequiredStep:
     """A named step must appear in the trace (missing tool call).
 
@@ -142,7 +160,7 @@ class ExactlyOnce:
             if value is None:
                 value, source = event.get("inputs"), "inputs"
                 by_inputs += 1
-            group = f"{source} {json.dumps(value, sort_keys=True, default=str)}"
+            group = f"{source} {_same_call_key(value)}"
             groups.setdefault(group, []).append(event)
         if not groups:
             return Verdict(
@@ -210,9 +228,7 @@ class DuplicateMutatingEffect:
             tool = event.get("tool")
             if not tool:
                 continue
-            key = json.dumps(
-                {"tool": tool, "inputs": event.get("inputs")}, sort_keys=True, default=str
-            )
+            key = _same_call_key({"tool": tool, "inputs": event.get("inputs")})
             first = seen.setdefault(key, event)
             if first is not event:
                 dupes.append(f"{tool} at steps {self._where(first)} and {self._where(event)}")

@@ -1,7 +1,7 @@
 # 15 - Roadmap and Changelog (AgentCrash)
 
 **Status:** Aligned to the PRD | **Owner:** Founder / technical lead
-**Baseline:** `agentcrash-core` 0.4.0. V0 is done and V1 is partly done in the source tree, neither released. **Forward plan:** [`docs/PRD.md`](../PRD.md) sections 6 and 7 and Appendix B.
+**Baseline:** `agentcrash-core` 0.4.0. V0 and V1 are done in the source tree, neither released. **Forward plan:** [`docs/PRD.md`](../PRD.md) sections 6 and 7 and Appendix B.
 **Gating rule:** no calendar dates. The owner replied `go` on the [implementation plan](../plans/0.5.0-core-implementation-plan.md). A milestone exits only when its exit criteria are evidenced.
 **Shipped history:** `CHANGELOG.md` wins over section 5 if they differ.
 
@@ -20,7 +20,7 @@ The order and the gates below still apply.
 | Milestone | Scope | Exit | Status |
 |---|---|---|---|
 | V0 docs and decorator | FR-DOC-1..4, FR-INT-1, FR-INT-4 | Docs match this positioning and the 0.4.0 design; `@ac.tool` matches the manual 3-call trace pattern; `AGENTCRASH_DISABLED=1` leaves return values unchanged | Done, unreleased |
-| V1 proxies and two workflows | FR-INT-2, FR-INT-3, FR-INT-5, FR-REF-1, FR-REF-2 | MCP and HTTP each produce a verdict; the real-agent integration log is written and its bugs are fixed; **then** run the validation gate | Partly done, unreleased. Built: MCP proxy (FR-INT-2, MCP half of FR-INT-5), HTTP interceptor (FR-INT-3, HTTP half of FR-INT-5) and checkout workflow (FR-REF-1). Not built: the real-agent run |
+| V1 proxies and two workflows | FR-INT-2, FR-INT-3, FR-INT-5, FR-REF-1, FR-REF-2 | MCP and HTTP each produce a verdict; the real-agent integration log is written and its bugs are fixed; **then** run the validation gate | Done, unreleased: MCP proxy (FR-INT-2, MCP half of FR-INT-5), HTTP interceptor (FR-INT-3, HTTP half of FR-INT-5), checkout workflow (FR-REF-1) and the real-agent run (FR-REF-2, [integration log](../integration-logs/dspy-airline.md)). The validation gate has not run |
 | V2 vocabulary and CI | FR-FLT-1..3, FR-INV-1..4, FR-CI-1, FR-CI-2 | `rate_limit`, `stale_read`, `duplicate_delivery`; `exactly_once`, `bounded_retries`, `no_action_after_untrusted`; claims block on every built-in; JUnit; `--baseline` with `--fail-on-regression` | Not started |
 | V3 evidence | FR-EVD-1..3, FR-EVD-5, then FR-EVD-4 and FR-REF-3 if the gate allows | `agentcrash bundle` and `verify`; tamper test fails; scope sentence and declared-only sentence present | Not started |
 

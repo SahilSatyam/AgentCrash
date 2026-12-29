@@ -46,7 +46,7 @@ Shipped through 0.4.0 (doc 15 and `CHANGELOG.md`):
 6. CLI `check` (exit 0/1/2/3) with `--verify-chain`, `--signing-key`, `--fuzz`, `--scan-pii`. `serve` is the other command.
 7. `to_otel_spans` / `export_otel_spans` for hosts that want standard spans. JSONL remains the evidence of record.
 
-Built after 0.4.0 and not yet released: the `@ac.tool` decorator, `agentcrash mcp-proxy` with `rules/v1`, `agentcrash intercept` with the `httpx2` HTTP interceptor, the checkout reference workflow, and Windows in CI. Specified in the PRD and not built: the real-agent workflow, three more faults, three more invariants, JUnit, baseline regression flag, bundle and `verify`.
+Built after 0.4.0 and not yet released: the `@ac.tool` decorator, `agentcrash mcp-proxy` with `rules/v1`, `agentcrash intercept` with the `httpx2` HTTP interceptor, the checkout reference workflow, and Windows in CI. Specified in the PRD and not built: three more faults, three more invariants, JUnit, baseline regression flag, bundle and `verify`.
 
 ## 5. Feasibility
 
@@ -84,7 +84,7 @@ PRD section 9 is the current risk list (recruiting, proxy coverage gaps, HTTP ru
 
 Go, already taken, for the 0.4.0 package.
 
-The owner replied `go` for 0.5.0: V0 is done and V1 partly done, neither released. The validation gate in PRD section 6 decides whether anything beyond 0.5.0 is built. If recruiting fails inside the window the owner sets, 0.5.0 ships as specified and the gate is logged as not run.
+The owner replied `go` for 0.5.0: V0 and V1 are done, neither released. The validation gate in PRD section 6 decides whether anything beyond 0.5.0 is built. If recruiting fails inside the window the owner sets, 0.5.0 ships as specified and the gate is logged as not run.
 
 ## 9. Open questions
 
