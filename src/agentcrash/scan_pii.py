@@ -69,6 +69,11 @@ def scan_files(paths: list[str | Path]) -> list[PiiHit]:
     return hits
 
 
+def _mask(sample: str) -> str:
+    """Enough of a hit to find it, not enough to leak it into a CI log."""
+    return f"{sample[:3]}...({len(sample)} characters)"
+
+
 def format_hits(hits: list[PiiHit]) -> str:
-    """Render hits as ``location kind sample`` lines for CLI output."""
-    return "\n".join(f"{hit.location} {hit.kind} {hit.sample}" for hit in hits)
+    """Render hits as ``location kind sample`` lines for CLI output, samples masked."""
+    return "\n".join(f"{hit.location} {hit.kind} {_mask(hit.sample)}" for hit in hits)

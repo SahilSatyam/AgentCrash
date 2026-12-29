@@ -203,7 +203,8 @@ def test_scan_pii_flags_raw_pii_and_passes_redacted(tmp_path, capsys):
     assert code == EXIT_VERDICT_FAIL
     captured = capsys.readouterr()
     assert "E_PII_LEAK" in captured.err
-    assert " email bob@acme.test" in captured.out and " card " in captured.out
+    assert " email bob..." in captured.out and " card 424..." in captured.out
+    assert "bob@acme.test" not in captured.out + captured.err  # never echoed into logs
 
     ac = AgentCrash(WorkflowConfig(project="p"))
     with ac.run(name="wf") as run, run.step("s") as step:

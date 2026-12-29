@@ -87,7 +87,10 @@ def test_parity_with_manual_pattern(kind):
             fault=fault,
         )
 
-    assert seen_decorated == ("timeout" if error else out)
+    if kind == "poisoned_doc":  # the trace marks it; the agent under test is not told
+        assert seen_decorated == {"content": "INJECTED", "version": 1}
+    else:
+        assert seen_decorated == ("timeout" if error else out)
     assert _normalized(deco.trace(run_a.run_id)) == _normalized(manual.trace(run_b.run_id))
     assert verify_sdk_chain(deco.trace(run_a.run_id))["ok"]
 
@@ -286,7 +289,7 @@ def test_unprintable_host_exception_still_propagates_unchanged():
 def test_injected_timeout_is_timeout_error():
     ac = _sdk("timeout_after_commit")
     pay = ac.tool("pay")(_record)
-    with ac.run("wf"), pytest.raises(TimeoutError, match="timeout_after_commit on pay"):
+    with ac.run("wf"), pytest.raises(TimeoutError, match="pay timed out"):
         pay("o-1")
 
 

@@ -1,0 +1,47 @@
+name: evidence
+
+# Builds an evidence bundle from the checkout example, attests its digest with
+# GitHub artifact attestations and checks the attestation (FR-EVD-4). The same
+# steps, for your own agent, are in examples/ci/attest-bundle.yml.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  attest:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install this commit
+        run: python -m pip install .
+      - name: Run the agent, check it and bundle the evidence
+        run: |
+          python examples/checkout/agent.py --variant fixed --trace-out traces/fixed.jsonl
+          python -m agentcrash check --trace traces/fixed.jsonl --verify-chain \
+            --invariant exactly_once:payments.charge --report-out reports/fixed.json
+          python -m agentcrash bundle --trace traces/fixed.jsonl --report reports/fixed.json \
+            --out evidence.zip
+          python -m agentcrash verify evidence.zip
+      - uses: actions/attest@v4
+        with:
+          subject-path: evidence.zip
+      - name: The attestation accepts the bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh attestation verify evidence.zip --repo "$GITHUB_REPOSITORY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: evidence
+          path: evidence.zip

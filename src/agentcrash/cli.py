@@ -1,9 +1,10 @@
 """AgentCrash core command-line entry point.
 
 ``check`` verifies registry invariants against an SDK-schema JSONL trace;
+``bundle`` packs a checked run into one archive and ``verify`` re-checks it offline;
 ``serve`` runs the loopback control plane (Lab + ``/v1`` API);
 ``mcp-proxy`` records a stdio MCP server's tool calls and injects faults;
-``intercept`` runs a Python child with its ``httpx2`` calls recorded.
+``intercept`` runs a Python child with its HTTP calls recorded.
 
 Host-owned commands (``run`` / ``diagnose`` / ``replay``) live in the
 host's own CLI and reuse the shared helpers below (exit codes, :class:`ConfigError`,
@@ -22,13 +23,11 @@ from typing import Any
 import yaml
 
 from agentcrash import __version__
-from agentcrash.evaluate import trace_warnings
+from agentcrash.evaluate import compare_reports, trace_warnings
 from agentcrash.injector import FaultSchedule, UnknownFaultError
 from agentcrash.verifiers import (
-    FreshWriteOnly,
     TraceCorruptError,
     UnknownVerifierError,
-    Verifier,
     VerifierError,
     load_state_snapshot,
     load_trace_events,
@@ -115,69 +114,31 @@ def validate_run_inputs(scenario: dict[str, Any], policy: dict[str, Any]) -> tup
     return seed, max_steps
 
 
-def _tool_invariant(invariant_id: str, name: str, arg: str) -> Verifier:
-    """Build ``tool_succeeded:<tool>`` or ``exactly_once:<tool>[,key=<json-pointer>]``.
-
-    An argument containing ``=`` is a named parameter; any other one is a tool name.
-    """
-    from agentcrash.invariants import ExactlyOnce, ToolSucceeded
-
-    def bad(problem: str) -> ConfigError:
-        return ConfigError(f"invariant {invariant_id!r}: {problem}")
-
-    parts = [part.strip() for part in arg.split(",")]
-    tools = [part for part in parts if "=" not in part]
-    if not tools or not tools[0]:
-        raise bad("missing tool name")
-    if len(tools) > 1:
-        raise bad(f"extra argument {tools[1]!r}; it takes exactly one tool name")
-    params: dict[str, str] = {}
-    for part in parts:
-        if "=" not in part:
-            continue
-        key, _, value = (piece.strip() for piece in part.partition("="))
-        if name != "exactly_once" or key != "key":
-            raise bad(f"unknown named parameter {key!r}")
-        if key in params:
-            raise bad(f"parameter {key!r} is given twice")
-        params[key] = value
-    if name == "tool_succeeded":
-        return ToolSucceeded(tools[0], id=invariant_id)
-    try:
-        return ExactlyOnce(tools[0], **params, id=invariant_id)
-    except ValueError as exc:
-        raise bad(str(exc)) from exc
-
-
 def register_builtin_invariants(requested: list[str]) -> None:
     """Register the core invariants so ``check`` works without plugins.
 
-    ``required_step:<name>``, ``tool_succeeded:<tool>``,
-    ``exactly_once:<tool>[,key=<json-pointer>]`` and
-    ``fresh_write_only:<tool>[,<tool>...]`` ids are parametric and registered on
-    demand. Plugins imported afterwards may override any built-in id.
+    ``duplicate_mutating_effect``, ``no_lost_update``, ``fresh_write_only`` and the
+    parametric ids ``required_step:<name>``, ``tool_succeeded:<tool>``,
+    ``exactly_once:<tool>[,key=<json-pointer>]``,
+    ``bounded_retries:<tool>,n=<N>[,key=<json-pointer>]``,
+    ``no_action_after_untrusted:<tool>[,<tool>...][,confirm=<name>]`` and
+    ``fresh_write_only:<tool>[,<tool>...]``. Plugins imported afterwards may
+    override any built-in id.
 
-    Raises :exc:`ConfigError` for a malformed ``tool_succeeded`` or
-    ``exactly_once`` id.
+    Raises :exc:`ConfigError` for a built-in id with malformed arguments.
     """
-    from agentcrash.invariants import DuplicateMutatingEffect, RequiredStep
-    from agentcrash.verifiers import NoLostUpdate, register_verifier
+    from agentcrash.invariants import builtin_invariant
+    from agentcrash.verifiers import register_verifier
 
-    for verifier in (DuplicateMutatingEffect(), FreshWriteOnly(), NoLostUpdate()):
-        register_verifier(verifier)
+    for invariant_id in ("duplicate_mutating_effect", "fresh_write_only", "no_lost_update"):
+        register_verifier(builtin_invariant(invariant_id))
     for invariant_id in requested:
-        name, _, arg = invariant_id.partition(":")
-        if name in ("tool_succeeded", "exactly_once"):
-            register_verifier(_tool_invariant(invariant_id, name, arg))
-            continue
-        if not arg:
-            continue
-        if name == "required_step":
-            register_verifier(RequiredStep(arg))
-        elif name == "fresh_write_only":
-            tools = [tool.strip() for tool in arg.split(",") if tool.strip()]
-            if tools:
-                register_verifier(FreshWriteOnly(tools, id=invariant_id))
+        try:
+            verifier = builtin_invariant(invariant_id)
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
+        if verifier is not None:
+            register_verifier(verifier)
 
 
 def verify_trace_chain(
@@ -204,6 +165,34 @@ def verify_trace_chain(
     from agentcrash.tracer import verify_chain
 
     return verify_chain(str(trace_path), signing_key=signing_key)
+
+
+def _load_baseline(path: str) -> dict[str, Any]:
+    """Read an earlier report; :exc:`TraceCorruptError` if it is not one."""
+    try:
+        report = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, RecursionError) as exc:
+        raise TraceCorruptError(f"cannot read baseline {path}: {exc}") from exc
+    rows = report.get("results") if isinstance(report, dict) else None
+    if not isinstance(rows, list) or not all(
+        isinstance(row, dict)
+        and isinstance(row.get("id"), str)
+        and isinstance(row.get("passed"), bool)
+        for row in rows
+    ):
+        raise TraceCorruptError(f"baseline {path} is not a check report")
+    return report
+
+
+def _import_plugin(name: str) -> None:
+    """Import a ``--plugin``, also looking in the working directory, as ``python -m`` does.
+
+    Appended, so an installed package always wins over a local file of its name.
+    """
+    here = str(Path.cwd())
+    if here not in sys.path and "" not in sys.path:
+        sys.path.append(here)
+    __import__(name)
 
 
 def cmd_check(argv: list[str]) -> int:
@@ -260,10 +249,31 @@ def cmd_check(argv: list[str]) -> int:
         help="scan the raw trace + state files for leaked emails/card-like "
         "runs (redaction placeholders exempt); exit non-zero on any hit",
     )
+    parser.add_argument(
+        "--junit-out", default=None, help="also write a JUnit XML report to this path"
+    )
+    parser.add_argument(
+        "--baseline", default=None, help="an earlier JSON report to compare the verdicts with"
+    )
+    parser.add_argument(
+        "--fail-on-regression",
+        action="store_true",
+        help="with --baseline, exit 1 only for invariants that passed there or are new",
+    )
     args = parser.parse_args(argv)
     as_json = args.format == "json"
+    workflow = "check"
+
+    def write_junit(text: str) -> None:
+        target = Path(args.junit_out)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8", newline="\n")
 
     def fail(code: str, hint: str, exit_code: int) -> int:
+        if args.junit_out:
+            from agentcrash.junit import junit_error_xml
+
+            write_junit(junit_error_xml(code, hint))
         if as_json:
             print(
                 json.dumps(
@@ -284,15 +294,31 @@ def cmd_check(argv: list[str]) -> int:
             "no invariants: pass at least one --invariant <id>",
             EXIT_USAGE,
         )
+    if args.fail_on_regression and not args.baseline:
+        return fail("E_CONFIG", "--fail-on-regression needs --baseline", EXIT_USAGE)
+    if args.fuzz and args.baseline:
+        return fail(
+            "E_CONFIG",
+            "--baseline compares recorded verdicts; it cannot be combined with --fuzz",
+            EXIT_USAGE,
+        )
     try:
         register_builtin_invariants(args.invariant)
     except ConfigError as exc:
         return fail("E_CONFIG", str(exc), EXIT_USAGE)
     for plugin in args.plugin:
         try:
-            __import__(plugin)
+            _import_plugin(plugin)
         except ImportError as exc:
             return fail("E_CONFIG", f"cannot import --plugin {plugin!r}: {exc}", EXIT_USAGE)
+    baseline: dict[str, Any] | None = None
+    if args.baseline:  # read first: --report-out may name the same file
+        if not Path(args.baseline).is_file():
+            return fail("E_CONFIG", f"baseline file not found: {args.baseline!r}", EXIT_USAGE)
+        try:
+            baseline = _load_baseline(args.baseline)
+        except TraceCorruptError as exc:
+            return fail("E_TRACE_CORRUPT", str(exc), EXIT_CORRUPT)
     trace_path = Path(args.trace)
     if not trace_path.is_file():
         return fail("E_CONFIG", f"trace file not found: {args.trace!r}", EXIT_USAGE)
@@ -333,6 +359,7 @@ def cmd_check(argv: list[str]) -> int:
         return fail("E_TRACE_CORRUPT", str(exc), EXIT_CORRUPT)
 
     run_id = str(events[0].get("run_id", "core-check")) if events else "core-check"
+    workflow = str(events[0].get("workflow") or events[0].get("scenario") or "check")
     report = {
         "api_version": "v1",
         "results": outcome["results"],
@@ -342,26 +369,42 @@ def cmd_check(argv: list[str]) -> int:
     warnings = trace_warnings(events)
     if warnings:  # absent otherwise, so a clean report keeps its bytes
         report["warnings"] = warnings
+    comparison = None
+    if baseline is not None:
+        comparison = report["comparison"] = compare_reports(baseline, report)
     report_out = args.report_out or str(Path("reports") / f"{run_id}.verdict.json")
-    Path(report_out).parent.mkdir(parents=True, exist_ok=True)
-    Path(report_out).write_text(
-        json.dumps(report, sort_keys=True, indent=2) + "\n", encoding="utf-8"
-    )
 
+    def write_report(body: dict[str, Any]) -> None:
+        Path(report_out).parent.mkdir(parents=True, exist_ok=True)
+        Path(report_out).write_text(
+            json.dumps(body, sort_keys=True, indent=2) + "\n", encoding="utf-8"
+        )
+
+    write_report(report)
+
+    def show_results(body: dict[str, Any]) -> None:
+        for row in body["results"]:
+            mark = "PASS" if row["passed"] else "FAIL"
+            verb = "satisfied" if row["passed"] else "violated!"
+            emit(f"[{mark}] Invariant {row['id']} {verb} ({row['evidence']})")
+
+    hits = []
     if args.scan_pii:
         from agentcrash.scan_pii import format_hits, scan_files
 
         targets = [str(trace_path)] + ([state_ref] if state_ref else [])
         hits = scan_files(targets)
-        if hits:
-            emit(f"PII scan: {len(hits)} raw-PII hit(s) in trace/state:")
-            emit(format_hits(hits))
-            return fail(
-                "E_PII_LEAK",
-                f"{len(hits)} raw-PII hit(s); see locations above",
-                EXIT_VERDICT_FAIL,
-            )
-        emit(f"PII scan: clean ({', '.join(targets)})")
+        if not hits:
+            emit(f"PII scan: clean ({', '.join(targets)})")
+    if hits:
+        show_results(report)
+        emit(f"PII scan: {len(hits)} raw-PII hit(s) in trace/state:")
+        emit(format_hits(hits))
+        return fail(
+            "E_PII_LEAK",
+            f"{len(hits)} raw-PII hit(s); see locations above",
+            EXIT_VERDICT_FAIL,
+        )
 
     if args.fuzz:
         from agentcrash.evaluate import fuzz_and_shrink, simulate_trace_faults
@@ -392,30 +435,144 @@ def cmd_check(argv: list[str]) -> int:
                 f"fuzz: minimal schedule: {json.dumps(fuzz_res['minimal_schedule'], sort_keys=True)}"
             )
             fuzz_report = fuzz_res["report"]
-            fuzz_report["run_id"] = run_id
-            Path(report_out).write_text(
-                json.dumps(fuzz_report, sort_keys=True, indent=2) + "\n", encoding="utf-8"
-            )
-            for row in fuzz_report.get("results", []):
-                mark = "PASS" if row.get("passed") else "FAIL"
-                verb = "satisfied" if row.get("passed") else "violated!"
-                emit(f"[{mark}] Invariant {row.get('id')} {verb} ({row.get('evidence')})")
+            # ``fuzz`` marks a simulated verdict, which ``bundle`` refuses.
+            fuzz_report.update(api_version="v1", fuzz=True, run_id=run_id)
+            write_report(fuzz_report)
+            show_results(fuzz_report)
+            if args.junit_out:
+                from agentcrash.junit import junit_xml
+
+                write_junit(junit_xml(fuzz_report, workflow))
             emit(f"verdict={fuzz_report['verdict']} report={report_out}")
             if as_json:
                 print(json.dumps(fuzz_report, sort_keys=True, indent=2))
             return EXIT_VERDICT_FAIL
         emit(f"fuzz: clean — {fuzz_res['cases_tested']} schedule combinations verified")
 
-    for row in report["results"]:
-        mark = "PASS" if row["passed"] else "FAIL"
-        verb = "satisfied" if row["passed"] else "violated!"
-        emit(f"[{mark}] Invariant {row['id']} {verb} ({row['evidence']})")
+    if args.junit_out:
+        from agentcrash.junit import junit_xml
+
+        write_junit(junit_xml(report, workflow))
+    show_results(report)
     for warning in warnings:
         emit(warning)
     emit(f"verdict={report['verdict']} report={report_out}")
+    failed = report["verdict"] != "PASS"
+    if comparison is not None:
+        for name, label in (
+            ("regressions", "regression(s)"),
+            ("new_failures", "new failure(s)"),
+            ("fixes", "fixed"),
+            ("not_checked", "in the baseline but not checked now"),
+        ):
+            ids = comparison[name]
+            if ids:
+                emit(f"baseline: {len(ids)} {label}: {', '.join(ids)}")
+        if args.fail_on_regression:
+            failed = bool(comparison["regressions"] or comparison["new_failures"])
+            if not failed:
+                emit("baseline: no regression or new failure, so the exit code is 0")
     if as_json:
         print(json.dumps(report, sort_keys=True, indent=2))
-    return EXIT_OK if report["verdict"] == "PASS" else EXIT_VERDICT_FAIL
+    return EXIT_VERDICT_FAIL if failed else EXIT_OK
+
+
+def cmd_bundle(argv: list[str]) -> int:
+    """Execute ``agentcrash bundle`` (0 written, 1 PII, 2 usage, 3 mismatch)."""
+    from agentcrash.bundle import BundleError, BundleLeak, BundleMismatch, build_bundle
+
+    parser = argparse.ArgumentParser(
+        prog="agentcrash bundle",
+        description="Put a trace, its check report and what the verdict depends on into one "
+        "archive that `agentcrash verify` can re-check offline.",
+    )
+    parser.add_argument("--trace", required=True, help="the JSONL trace that was checked")
+    parser.add_argument(
+        "--report", required=True, help="the JSON report `check` wrote for that trace"
+    )
+    parser.add_argument("--out", required=True, help="the bundle to write (.zip)")
+    parser.add_argument("--state", help="the state snapshot passed to check")
+    parser.add_argument("--policy", help="a policy file to carry along")
+    parser.add_argument("--rules", help="the rules/v1 file of the proxy or interceptor run")
+    parser.add_argument(
+        "--plugin", action="append", default=[], help="module that registers host invariants"
+    )
+    parser.add_argument("--signing-key", help="HMAC key the trace was signed with")
+    parser.add_argument(
+        "--allow-pii",
+        action="store_true",
+        help="bundle files even though they hold email, card or token shapes",
+    )
+    args = parser.parse_args(argv)
+    try:
+        written = build_bundle(
+            args.trace,
+            args.report,
+            args.out,
+            state=args.state,
+            policy=args.policy,
+            rules=args.rules,
+            plugins=args.plugin,
+            signing_key=args.signing_key,
+            allow_pii=args.allow_pii,
+        )
+    except (BundleError, OSError) as exc:
+        code, name, hint = EXIT_USAGE, "E_CONFIG", str(exc)
+    except BundleLeak as exc:
+        code, name, hint = EXIT_VERDICT_FAIL, "E_PII_LEAK", str(exc)
+    except BundleMismatch as exc:
+        code, name, hint = EXIT_CORRUPT, "E_BUNDLE", str(exc)
+    else:
+        print(f"bundle: {args.out}")
+        print(f"sha256: {written['sha256']}")
+        print(f"verdict={written['verdict']}")
+        return EXIT_OK
+    print(f"agentcrash bundle: {name}: {hint}", file=sys.stderr)
+    return code
+
+
+def cmd_verify(argv: list[str]) -> int:
+    """Execute ``agentcrash verify`` (0 it holds up, 2 usage, 3 mismatch).
+
+    The exit code says whether the bundle holds up, not whether its verdict is PASS.
+    """
+    from agentcrash.bundle import BundleError, BundleMismatch, verify_bundle
+
+    parser = argparse.ArgumentParser(
+        prog="agentcrash verify",
+        description="Check a bundle offline: its digests, its hash chain and every "
+        "invariant, run again from the stored trace. Exit 0 means the bundle holds up; "
+        "the summary states the verdict.",
+    )
+    parser.add_argument("bundle", help="the .zip that `agentcrash bundle` wrote")
+    parser.add_argument(
+        "--plugin",
+        action="append",
+        default=[],
+        help="module that registers host invariants; only ones you name are imported",
+    )
+    parser.add_argument("--signing-key", help="HMAC key to check trace signatures with")
+    parser.add_argument("--format", choices=("text", "json"), default="text")
+    args = parser.parse_args(argv)
+    try:
+        found = verify_bundle(args.bundle, plugins=args.plugin, signing_key=args.signing_key)
+    except (BundleError, OSError) as exc:
+        code, name, hint = EXIT_USAGE, "E_CONFIG", str(exc)
+    except BundleMismatch as exc:
+        code, name, hint = EXIT_CORRUPT, "E_BUNDLE", str(exc)
+    else:
+        if args.format == "json":
+            body = {"api_version": "v1", **{k: v for k, v in found.items() if k != "summary"}}
+            print(json.dumps(body, sort_keys=True, indent=2))
+        else:
+            print("verified: digests, hash chain and re-run verdicts match")
+            print(found["summary"], end="")
+        return EXIT_OK
+    if args.format == "json":
+        print(json.dumps({"api_version": "v1", "code": name, "exit": code, "hint": hint}))
+    else:
+        print(f"agentcrash verify: {name}: {hint}", file=sys.stderr)
+    return code
 
 
 def cmd_serve(argv: list[str]) -> int:
@@ -507,14 +664,15 @@ def cmd_intercept(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="agentcrash intercept",
         usage=f"agentcrash {_INTERCEPT_USAGE}",
-        description="Run a Python child with its httpx2 calls recorded and faulted. "
-        "The child needs no AgentCrash code.",
+        description="Run a Python command with its httpx2, httpx and requests calls recorded "
+        "and faulted. It needs no AgentCrash code.",
     )
     parser.add_argument("--rules", help="rules/v1 file (YAML or JSON): faults and tool mappings")
     parser.add_argument(
         "--trace-out",
         required=True,
-        help="JSONL trace to write; an existing file is overwritten",
+        help="JSONL trace to write; an existing file is overwritten, and each Python "
+        "process the command starts adds its own run",
     )
     parser.add_argument(
         "--seed", type=int, help="seed recorded in the trace; overrides the rules file"
@@ -551,24 +709,33 @@ def cmd_intercept(argv: list[str]) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Dispatch subcommands: check, serve, mcp-proxy, intercept."""
+    """Dispatch subcommands: check, bundle, verify, serve, mcp-proxy, intercept."""
     raw = list(sys.argv[1:] if argv is None else argv)
     # Arguments after ``--`` belong to the server command that mcp-proxy launches.
     if "--version" in (raw[: raw.index("--")] if "--" in raw else raw):
         print(f"agentcrash {__version__}")
         return EXIT_OK
     if not raw or raw[0] in ("-h", "--help"):
-        print("usage: agentcrash [--version] {check, serve, mcp-proxy, intercept} ...")
+        print(
+            "usage: agentcrash [--version] "
+            "{check, bundle, verify, serve, mcp-proxy, intercept} ..."
+        )
         print("  check: verify registry invariants against an SDK trace")
+        print("  bundle --trace T --report R --out B.zip: pack a checked run as evidence")
+        print("  verify B.zip: re-check a bundle offline")
         print("  serve: run the control plane (Lab + /v1 API, local only)")
         print(f"  {_MCP_PROXY_USAGE}:")
         print("    record a stdio MCP server's tool calls and inject faults")
         print(f"  {_INTERCEPT_USAGE}:")
-        print("    record and fault a Python child's httpx2 calls")
+        print("    record and fault a Python child's HTTP calls (httpx2, httpx, requests)")
         return EXIT_OK if raw else EXIT_USAGE
     command, rest = raw[0], raw[1:]
     if command == "check":
         return cmd_check(rest)
+    if command == "bundle":
+        return cmd_bundle(rest)
+    if command == "verify":
+        return cmd_verify(rest)
     if command == "serve":
         return cmd_serve(rest)
     if command == "mcp-proxy":

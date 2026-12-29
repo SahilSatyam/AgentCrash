@@ -23,11 +23,18 @@ import subprocess
 import sys
 import threading
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import IO, Any
 
-from agentcrash._faultsim import InjectedTimeout, apply_output_fault
+from agentcrash._faultsim import (
+    InjectedRateLimit,
+    InjectedTimeout,
+    apply_output_fault,
+    copies_of,
+    rate_limit_of,
+)
+from agentcrash._program import resolve_program
 from agentcrash._sink import JsonlSink
 from agentcrash.events import TOOL_DEFERRED, TOOL_SENT
 from agentcrash.invariants import resolve_pointer
@@ -39,6 +46,7 @@ SOURCE = "mcp-proxy"
 _EXIT_GRACE_S = 10.0  # silence allowed before a server is terminated after its stdin closed
 _DRAIN_S = 5.0  # silence allowed while the last server output reaches the client
 _TIMEOUT_CODE = -32001  # the request-timeout code MCP SDKs use
+_RATE_LIMIT_CODE = -32029  # in the range JSON-RPC leaves to implementations
 #: JSON-RPC errors that reject a request before it runs: parse error, invalid request,
 #: method not found, invalid params. Any other error may follow a committed effect.
 _REJECTED_CODES = (-32700, -32600, -32601, -32602)
@@ -60,6 +68,9 @@ class _Call:
     fault: dict[str, Any] | None
     cancelled: bool = False  # the client gave up on it
     call_id: int | None = None  # the ``seq`` of its ``tool_sent`` event
+    untrusted: bool | None = None
+    delivery: int = 1  # 2 or more: a repeat the proxy sent, whose answer the client never sees
+    cache_key: tuple[str, str] | None = None  # set when a ``stale_read`` is armed on the tool
 
     @property
     def kind(self) -> str | None:
@@ -97,9 +108,23 @@ def _injected(call: _Call) -> str:
 
 def _timeout_reply(call: _Call) -> bytes:
     """The answer the client gets in place of the server's, per the fault's ``as``."""
-    text = f"agentcrash: injected timeout on {call.name}"
+    # Nothing in the text says it was injected or whether the call committed.
+    return _failure_reply(call, "Request timed out", _TIMEOUT_CODE)
+
+
+def _rate_limit_reply(call: _Call) -> bytes:
+    status, wait = rate_limit_of(call.fault)
+    text = f"{status} Too Many Requests, retry after {wait}s"
+    data = {"status": status, "retry_after": wait}
+    return _failure_reply(call, text, _RATE_LIMIT_CODE, data)
+
+
+def _failure_reply(call: _Call, text: str, code: int, data: dict[str, Any] | None = None) -> bytes:
     if call.fault and call.fault.get("as") == "jsonrpc_error":
-        body = {"error": {"code": _TIMEOUT_CODE, "message": text}}
+        error: dict[str, Any] = {"code": code, "message": text}
+        if data:
+            error["data"] = data
+        body = {"error": error}
     else:
         # MCP 2026-07-28 requires ``resultType``; older clients ignore the extra field.
         content = [{"type": "text", "text": text}]
@@ -221,21 +246,24 @@ class _Recorder:
         self._pending: dict[str, list[_Call]] = {}  # forwarded, awaiting a response
         self._answered: set[str] = set()  # ids the proxy answered with its own timeout
         self._closed = False
+        self._earlier: dict[tuple[str, str], Any] = {}  # last result per call, for stale_read
 
-    def from_client(self, line: bytes) -> tuple[bool, bytes | None]:
-        """``(forward to the server?, reply for the client)`` for one client line."""
+    def from_client(self, line: bytes) -> tuple[bool, bytes | None, list[bytes]]:
+        """``(forward to the server?, reply for the client, repeats for the server)``."""
         message = _parse(line)
         with self._lock:
             if message is None or self._closed:
-                return True, None
+                return True, None, []
             if isinstance(message, dict):
                 return self._request(message, batched=False)
             for member in message:
                 if isinstance(member, dict):
                     self._request(member, batched=True)
-            return True, None  # a batch is relayed as sent
+            return True, None, []  # a batch is relayed as sent
 
-    def _request(self, message: dict[str, Any], batched: bool) -> tuple[bool, bytes | None]:
+    def _request(
+        self, message: dict[str, Any], batched: bool
+    ) -> tuple[bool, bytes | None, list[bytes]]:
         """:meth:`from_client` for one message (caller holds the lock)."""
         method, params = message.get("method"), message.get("params")
         params = params if isinstance(params, dict) else {}
@@ -243,29 +271,48 @@ class _Recorder:
             key = _id_key(params.get("requestId"))
             for call in self._pending.get(key, []):
                 call.cancelled = True
-            return key not in self._answered, None
+            return key not in self._answered, None, []
         if method is None:
-            return True, None
+            return True, None, []
         key = _id_key(message["id"]) if "id" in message else None
         if key is not None:
             self._answered.discard(key)  # the id now names a new request
         if method != "tools/call":
-            return True, None
+            return True, None, []
         call = self._open(message.get("id"), params)
         if batched or key is None:  # no single reply to replace
             self._skip_fault(call, "it is in a batch" if batched else "it has no id")
         if key is None:
             self._record(call, {}, "unknown", "NoResponse: sent without an id, so none can come")
-            return True, None
-        if call.kind != "timeout_before_commit":
-            # Written and registered before the line is forwarded: no response can
-            # beat it, and the call survives a client that kills the proxy.
-            call.call_id = self._record_sent(call)
-            self._pending.setdefault(key, []).append(call)
-            return True, None
-        self._answered.add(key)
-        self._record(call, {}, "error", _injected(call))
-        return False, _timeout_reply(call)
+            return True, None, []
+        if call.kind == "timeout_before_commit":
+            self._answered.add(key)
+            self._record(call, {}, "error", _injected(call))
+            return False, _timeout_reply(call), []
+        if call.kind == "rate_limit":
+            self._answered.add(key)
+            status, wait = rate_limit_of(call.fault)
+            error = f"{InjectedRateLimit.__name__}: {status} retry_after={wait} on {call.name}"
+            self._record(call, {}, "error", error)
+            return False, _rate_limit_reply(call), []
+        # Written and registered before the line is forwarded: no response can
+        # beat it, and the call survives a client that kills the proxy.
+        self._await_answer(key, call)
+        return True, None, self._repeats(message, call)
+
+    def _await_answer(self, key: str, call: _Call) -> None:
+        call.call_id = self._record_sent(call)
+        self._pending.setdefault(key, []).append(call)
+
+    def _repeats(self, message: dict[str, Any], call: _Call) -> list[bytes]:
+        """The extra requests of ``duplicate_delivery``, each under an id of the proxy's."""
+        lines = []
+        for delivery in range(2, copies_of(call.fault) + 1) if call.kind else ():
+            request_id = f"agentcrash-delivery-{delivery}-{_id_key(call.request_id)}"
+            repeat = replace(call, request_id=request_id, delivery=delivery)
+            self._await_answer(_id_key(request_id), repeat)
+            lines.append(_encode({**message, "id": request_id}))
+        return lines
 
     def from_server(self, line: bytes) -> bytes:
         """The line to send the client for one server line."""
@@ -319,11 +366,12 @@ class _Recorder:
             inputs = dict(arguments)  # a copy: key rules never touch what is forwarded
         else:
             inputs = {} if arguments is None else {"arguments": arguments}
-        mutating = None
+        mutating = untrusted = None
         for rule in self._tool_rules:
             if rule["name"] != name:
                 continue
             mutating = rule.get("mutating", mutating)
+            untrusted = rule.get("untrusted", untrusted)
             pointer = rule.get("key", {}).get("pointer")
             if pointer and "idempotency_key" not in inputs:
                 value = resolve_pointer(params, pointer)
@@ -334,7 +382,11 @@ class _Recorder:
         except Exception as exc:  # noqa: BLE001 -- recording never breaks the relay
             _warn(f"could not decide a fault for {name!r}: {type(exc).__name__}")
             fault = None
-        return _Call(request_id, name, inputs, mutating, fault)
+        call = _Call(request_id, name, inputs, mutating, fault, untrusted=untrusted or None)
+        armed = self._run._sdk.faults.faults.get(name) or {}
+        if armed.get("kind") == "stale_read":
+            call.cache_key = name, json.dumps(arguments, sort_keys=True)
+        return call
 
     def _finish(self, key: str, call: _Call, message: dict[str, Any], line: bytes) -> bytes:
         """Record a response and return what the client should receive."""
@@ -344,7 +396,8 @@ class _Recorder:
                 self._record(call, {}, "unknown", "Cancelled: while the server awaited input")
             else:
                 self._record_deferred(call)
-            return line  # no effect yet: the client answers and calls again
+            # No effect yet: the client answers and calls again.
+            return line if call.delivery == 1 else b""
         reply = line
         if call.kind in ("poisoned_doc", "concurrent_update"):
             try:
@@ -363,11 +416,21 @@ class _Recorder:
             error = f"JSON-RPC error {failure.get('code')}: {failure.get('message')}"
         # From the server's answer, not from what the client is told.
         status = _status(message, call.cancelled)
+        if call.cache_key and status == "ok" and "result" in message:
+            earlier = self._earlier.get(call.cache_key)
+            self._earlier[call.cache_key] = result
+            if call.kind == "stale_read":
+                if earlier is None or earlier == result:
+                    call.fault = {**call.fault, "applied": False}
+                else:
+                    reply, result = _encode({**message, "result": earlier}), earlier
+        elif call.kind == "stale_read":
+            call.fault = {**call.fault, "applied": False}
         if call.kind == "timeout_after_commit":
             self._answered.add(key)
             reply, error = _timeout_reply(call), _injected(call)
         self._record(call, _outputs(result, call.kind == "poisoned_doc"), status, error)
-        return reply
+        return reply if call.delivery == 1 else b""
 
     def _event(self, call: _Call, **fields: Any) -> int | None:
         """Write one event about ``call``; its ``seq``, or None if it could not be written."""
@@ -387,6 +450,7 @@ class _Recorder:
             status="unknown",
             inputs={"tool": call.name, "arguments": call.inputs},
             mutating=call.mutating,
+            delivery=call.delivery,
         )
 
     def _record_deferred(self, call: _Call) -> None:
@@ -406,7 +470,9 @@ class _Recorder:
                     error=redact(error),
                     fault=call.fault,
                     mutating=call.mutating,
+                    untrusted=call.untrusted,
                     call_id=call.call_id,
+                    delivery=call.delivery,
                 )
         except Exception as exc:  # noqa: BLE001 -- recording never breaks the relay
             _warn(f"could not record tool {call.name!r}: {type(exc).__name__}")
@@ -490,16 +556,18 @@ def _relay(server: subprocess.Popen, recorder: _Recorder | None) -> None:
     def client_to_server() -> None:
         try:
             for line in _lines(client_in):
-                forward, reply = True, None
+                forward, reply, repeats = True, None, []
                 if recorder:
                     try:
-                        forward, reply = recorder.from_client(line)
+                        forward, reply, repeats = recorder.from_client(line)
                     except Exception as exc:  # noqa: BLE001 -- the relay goes on
                         _warn(f"could not inspect a client message: {type(exc).__name__}")
                 if reply:
                     to_client.write(reply)
                 if forward:
                     to_server.write(line)
+                for repeat in repeats:
+                    to_server.write(repeat)
         finally:
             to_server.close(server.stdin)
             client_closed.set()
@@ -561,29 +629,6 @@ def _record_relay(
         sink.close()
 
 
-def _resolve_program(name: str) -> str:
-    """Find a bare program name in the absolute ``PATH`` entries, honouring ``PATHEXT``.
-
-    ``shutil.which`` is not used: on Windows it searches the working directory
-    first, so a stray ``npx.cmd`` in a project folder would be launched.
-    """
-    if os.path.dirname(name):
-        return name  # an explicit path is used as given
-    suffixes = [""]
-    if sys.platform == "win32":
-        known = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(os.pathsep)
-        if Path(name).suffix.upper() not in (ext.upper() for ext in known):
-            suffixes = [ext for ext in known if ext]
-    for directory in os.get_exec_path():
-        if not os.path.isabs(directory):
-            continue
-        for suffix in suffixes:
-            candidate = os.path.join(directory, name + suffix)
-            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-                return candidate
-    return name
-
-
 def _exit_status(code: int) -> int:
     if code < 0:
         return 128 - code  # killed by signal N on POSIX: the shell's convention
@@ -606,10 +651,8 @@ def run_proxy(
     """
     disabled = os.environ.get("AGENTCRASH_DISABLED") == "1"
     rules = load_rules(rules_path) if rules_path and not disabled else {}
-    # Resolve on PATH as an MCP client does. Left to itself, Windows looks beside the
-    # running interpreter first (a venv then starts the base Python for ``python``)
-    # and does not try PATHEXT, so ``npx`` would not be found.
-    program = _resolve_program(command[0])
+    # Resolve on PATH as an MCP client does.
+    program = resolve_program(command[0])
     try:
         server = subprocess.Popen(
             [program, *command[1:]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0

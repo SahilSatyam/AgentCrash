@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import dataclasses
 import functools
 import hashlib
@@ -36,10 +37,19 @@ from dataclasses import dataclass, field
 from typing import Any, NoReturn, Self
 from uuid import uuid4
 
-from agentcrash._faultsim import InjectedTimeout, apply_output_fault
+from agentcrash._faultsim import (
+    InjectedRateLimit,
+    InjectedTimeout,
+    apply_output_fault,
+    copies_of,
+    injected_rate_limit,
+    injected_timeout,
+    rate_limit_of,
+    without_marker,
+)
 from agentcrash._sink import JsonlSink
 from agentcrash.events import make_event
-from agentcrash.injector import UnknownFaultError, check_fault_names
+from agentcrash.injector import UnknownFaultError, check_fault_names, default_params
 from agentcrash.tracer import key_bytes, redact
 
 #: Built once: ``json.dumps(..., sort_keys=True)`` builds a new encoder per
@@ -303,16 +313,22 @@ class FaultPolicy:
         spec = self.faults.get(boundary)
         if not spec:
             return None
-        want = spec.get("occurrence", 1)
-        if want == "all":
-            return dict(spec)
-        try:
-            want_int = int(want)
-        except (ValueError, TypeError):
-            return None
-        if call_index != want_int:
-            return None
-        return dict(spec)
+        kind = spec.get("kind")
+        want = spec.get("occurrence", default_params(kind).get("occurrence", 1))
+        if want != "all":
+            try:
+                want_int = int(want)
+            except (ValueError, TypeError):
+                return None
+            if call_index != want_int:
+                return None
+        fired = dict(spec)
+        # A host simulating these needs the values the catalog fills in.
+        if kind in ("rate_limit", "duplicate_delivery"):
+            for name, value in default_params(kind).items():
+                if name != "occurrence":
+                    fired.setdefault(name, value)
+        return fired
 
 
 class _Exporter:
@@ -530,13 +546,15 @@ class _StepContext:
         fault: dict[str, Any] | None = None,
         mutating: bool | None = None,
         untrusted: bool | None = None,
+        delivery: int | None = None,
     ) -> None:
         """Record a tool invocation inside this step.
 
         ``status`` is ``"ok"`` (the effect committed), ``"error"`` (it did not)
         or ``"unknown"`` (it may have). ``mutating`` (``False`` marks a
         read-only call) and ``untrusted`` are written to the event only when a
-        bool is given.
+        bool is given. ``delivery`` (2 or more) marks a repeat delivery of one
+        call, as ``duplicate_delivery`` makes.
         """
         self._run._sdk._record(
             self._run,
@@ -550,7 +568,16 @@ class _StepContext:
             fault=fault,
             mutating=mutating,
             untrusted=untrusted,
+            delivery=delivery,
         )
+
+
+def _copied(value: Any) -> Any:
+    """A deep copy, or ``value`` itself when it cannot be copied."""
+    try:
+        return copy.deepcopy(value)
+    except Exception:  # noqa: BLE001 -- locks, sockets and the like stay shared
+        return value
 
 
 class _ToolCall:
@@ -596,7 +623,7 @@ class _ToolCall:
         if not self.pending:
             self.scope.__exit__(None, None, None)
 
-    async def settle(self, awaitable: Awaitable[Any]) -> Any:
+    async def settle(self, awaitable: Awaitable[Any], again: Callable | None = None) -> Any:
         """Await what a sync tool returned, then record the real outcome."""
         self.pending = False
         self.handled = sys.exception()  # the awaiter may not be where the call was made
@@ -606,12 +633,52 @@ class _ToolCall:
             except BaseException as exc:
                 self.raised(exc)
                 raise
-            return self.returned(result)
+            seen = self.returned(result)
+            await self.redeliver_async(again)
+            return seen
 
     def before(self) -> None:
-        """Raise without calling the tool for ``timeout_before_commit``."""
+        """Raise without calling the tool for a fault that stops the call."""
         if self.kind == "timeout_before_commit":
             self._time_out("error", {})
+        if self.kind == "rate_limit":
+            status, wait = rate_limit_of(self.fault)
+            message = f"{status} retry_after={wait} on {self.name}"
+            self._record("error", {}, f"{InjectedRateLimit.__name__}: {message}")
+            raise injected_rate_limit(status, wait)
+
+    def replayable(self, fn: Callable, args: tuple, kwargs: dict) -> Callable | None:
+        """A way to deliver this call again, or None unless ``duplicate_delivery``.
+
+        Built before the first call, so a tool that changes its arguments still
+        receives the original ones.
+        """
+        if copies_of(self.fault) < 2:
+            return None
+        kept_args, kept_kwargs = _copied(args), _copied(kwargs)
+        return lambda: fn(*_copied(kept_args), **_copied(kept_kwargs))
+
+    def redeliver(self, again: Callable | None) -> None:
+        """Deliver the call again; the caller keeps the first answer."""
+        for delivery in range(2, copies_of(self.fault) + 1) if again else ():
+            try:
+                result = again()
+            except Exception as exc:  # noqa: BLE001 -- the caller never sees a repeat
+                self._record_raised(exc, delivery)
+            else:
+                self._record("ok", result, delivery=delivery)
+
+    async def redeliver_async(self, again: Callable | None) -> None:
+        """:meth:`redeliver` for a tool that returns awaitables."""
+        for delivery in range(2, copies_of(self.fault) + 1) if again else ():
+            try:
+                result = again()
+                if inspect.isawaitable(result):
+                    result = await result
+            except Exception as exc:  # noqa: BLE001 -- the caller never sees a repeat
+                self._record_raised(exc, delivery)
+            else:
+                self._record("ok", result, delivery=delivery)
 
     def returned(self, result: Any) -> Any:
         """Record a completed call and return what the caller should see."""
@@ -623,19 +690,34 @@ class _ToolCall:
                 self.kind == "concurrent_update" and isinstance(result, dict)
             ):
                 seen = apply_output_fault(self.fault, result)
-            else:
+            elif self.kind == "stale_read":
+                seen = self._stale(result)
+            elif self.kind != "duplicate_delivery":
                 self._not_applied()
         except BaseException:
             self._not_applied()
             raise
         finally:  # the effect committed, so record it even if the transform fails
+            self.step._run._remember(self.name, self.inputs, result)
             self._record("ok", seen)
-        return seen
+        return without_marker(seen, result) if self.kind == "poisoned_doc" else seen
+
+    def _stale(self, result: Any) -> Any:
+        """What an earlier identical call returned, if it differs from ``result``."""
+        found, earlier = self.step._run._earlier_result(self.name, self.inputs)
+        if not found or _snapshot(earlier) == _snapshot(result):
+            self._not_applied()
+            return result
+        return _copied(earlier)
 
     def raised(self, exc: BaseException) -> None:
         """Record an exception from the tool itself; the caller re-raises it."""
         self._not_applied()
-        self._record(_failed_status(exc, self.handled), {}, _describe(type(exc), exc))
+        self._record_raised(exc)
+
+    def _record_raised(self, exc: BaseException, delivery: int | None = None) -> None:
+        status = _failed_status(exc, self.handled)
+        self._record(status, {}, _describe(type(exc), exc), delivery=delivery)
 
     def _not_applied(self) -> None:
         """Mark an armed fault that changed nothing, so the trace does not claim it."""
@@ -643,11 +725,13 @@ class _ToolCall:
             self.fault = {**self.fault, "applied": False}
 
     def _time_out(self, status: str, outputs: Any) -> NoReturn:
-        message = f"{self.kind} on {self.name}"
-        self._record(status, outputs, f"{InjectedTimeout.__name__}: {message}")
-        raise InjectedTimeout(message)
+        # The trace says which fault it was; the caller gets an ordinary timeout.
+        self._record(status, outputs, f"{InjectedTimeout.__name__}: {self.kind} on {self.name}")
+        raise injected_timeout(self.name)
 
-    def _record(self, status: str, outputs: Any, error: str | None = None) -> None:
+    def _record(
+        self, status: str, outputs: Any, error: str | None = None, delivery: int | None = None
+    ) -> None:
         try:
             self.step.record_tool(
                 self.name,
@@ -658,6 +742,7 @@ class _ToolCall:
                 fault=self.fault,
                 mutating=self.mutating,
                 untrusted=self.untrusted,
+                delivery=delivery,
             )
         except Exception as exc:  # noqa: BLE001 -- recording never raises into the host
             _warn(f"could not record tool {self.name!r}: {type(exc).__name__}")
@@ -677,6 +762,22 @@ class RunContext:
         self._seq = 0
         self._prev_hash = GENESIS
         self._tokens: list[Token] = []  # non-empty while the run is open
+        # Earlier results of the tools that have a ``stale_read`` armed.
+        self._earlier: dict[tuple[str, str], Any] = {}
+
+    def _remember(self, tool: str, inputs: Any, result: Any) -> None:
+        """Keep ``result`` for a later ``stale_read`` of the same call."""
+        spec = self._sdk.faults.faults.get(tool) if self._sdk.faults else None
+        if spec and spec.get("kind") == "stale_read" and self._sdk._faults_enabled():
+            try:
+                kept = copy.deepcopy(result)
+            except Exception:  # noqa: BLE001 -- an uncopyable result cannot be replayed
+                return
+            self._earlier[tool, json.dumps(inputs, sort_keys=True, default=str)] = kept
+
+    def _earlier_result(self, tool: str, inputs: Any) -> tuple[bool, Any]:
+        key = tool, json.dumps(inputs, sort_keys=True, default=str)
+        return key in self._earlier, self._earlier.get(key)
 
     def __enter__(self) -> Self:
         self._sdk._record(self, kind="run_start", status="ok")
@@ -717,7 +818,11 @@ class RunContext:
         return fault
 
     def intercept_output(self, tool: str, output: Any, call_index: int | None = None) -> Any:
-        """Intercept tool outputs to inject active faults (poisoned_doc, concurrent_update)."""
+        """Intercept tool outputs to inject active faults (poisoned_doc, concurrent_update).
+
+        Other fault kinds change how a call runs, not what it returns, so the host
+        simulates those from :meth:`maybe_fault`, or uses ``@ac.tool``.
+        """
         fault = self._fire(tool, call_index)
         return apply_output_fault(fault, output) if fault else output
 
@@ -828,8 +933,12 @@ class AgentCrash:
         Calls are recorded in the current run of this instance, inside the open
         step or else a step named after the tool. Outside a run the tool runs
         unrecorded (see ``unrecorded_calls``). An injected timeout raises
-        :class:`~agentcrash.InjectedTimeout`. ``mutating=False`` marks a
-        read-only tool; ``untrusted_output=True`` marks its output as untrusted.
+        :class:`~agentcrash.InjectedTimeout` and an injected rate limit raises
+        :class:`~agentcrash.InjectedRateLimit`. Under ``stale_read`` the caller
+        gets what an earlier identical call returned; under
+        ``duplicate_delivery`` the function runs more than once and the caller
+        gets the first result. ``mutating=False`` marks a read-only tool;
+        ``untrusted_output=True`` marks its output as untrusted.
         """
         untrusted = True if untrusted_output else None
 
@@ -849,6 +958,7 @@ class AgentCrash:
                 with call.closing():
                     call.fire(run)
                     call.before()
+                    again = call.replayable(fn, args, kwargs)
                     try:
                         result = fn(*args, **kwargs)
                     except BaseException as exc:
@@ -856,8 +966,10 @@ class AgentCrash:
                         raise
                     if inspect.isawaitable(result):  # nothing has happened yet
                         call.pending = True
-                        return call.settle(result)
-                    return call.returned(result)
+                        return call.settle(result, again)
+                    seen = call.returned(result)
+                    call.redeliver(again)
+                    return seen
 
             @functools.wraps(fn)
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -868,12 +980,15 @@ class AgentCrash:
                 with call.closing():
                     call.fire(run)
                     call.before()
+                    again = call.replayable(fn, args, kwargs)
                     try:
                         result = await fn(*args, **kwargs)
                     except BaseException as exc:
                         call.raised(exc)
                         raise
-                    return call.returned(result)
+                    seen = call.returned(result)
+                    await call.redeliver_async(again)
+                    return seen
 
             # An object with ``async def __call__`` is a coroutine function too.
             if inspect.iscoroutinefunction(fn) or inspect.iscoroutinefunction(type(fn).__call__):
@@ -932,6 +1047,7 @@ class AgentCrash:
         mutating: bool | None = None,
         untrusted: bool | None = None,
         call_id: int | None = None,
+        delivery: int | None = None,
     ) -> dict[str, Any] | None:
         if not self._active():
             return None
@@ -949,6 +1065,7 @@ class AgentCrash:
                 mutating=mutating,
                 untrusted=untrusted,
                 call_id=call_id,
+                delivery=delivery,
             )
             # Inside the lock, so file order is ``seq`` order.
             if self.sink is not None:
@@ -993,6 +1110,7 @@ class AgentCrash:
         mutating: bool | None,
         untrusted: bool | None,
         call_id: int | None,
+        delivery: int | None,
     ) -> dict[str, Any]:
         """Build, chain and capture one event (caller holds ``self._lock``).
 
@@ -1027,6 +1145,8 @@ class AgentCrash:
             event["untrusted"] = untrusted
         if call_id is not None:  # pairs an outcome with its ``tool_sent`` event
             event["call_id"] = call_id
+        if delivery is not None and delivery > 1:  # a repeat the harness made
+            event["delivery"] = delivery
         # No per-event validate_event(): make_event builds valid events by
         # construction (pinned by tests), and the server re-validates every
         # event on ingestion. This keeps the hot path cheap.

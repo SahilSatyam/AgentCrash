@@ -1,21 +1,26 @@
-# AgentCrash reference integrations
+# AgentCrash examples
 
-Sample hosts prove the framework is reusable. Each owns its workflow;
-AgentCrash only observes and injects faults at the boundaries you name.
+Sample hosts and CI recipes. Each host owns its workflow; AgentCrash only
+observes and injects faults at the boundaries you name.
+
+| Example | What it shows |
+|---|---|
+| [`checkout/`](checkout/README.md) | A charge that times out after it commits. Naive FAIL, fixed PASS, through `@ac.tool` or the MCP proxy |
+| [`odrl_conversion/`](odrl_conversion/README.md) | Turn a usage policy into ODRL and publish it, with a poisoned document and a timeout. Host invariants load with `--plugin` |
+| [`minimal_agent/app.py`](minimal_agent/app.py) | The smallest host: stdlib and `agentcrash` only |
+| [`ci/github-actions.yml`](ci/github-actions.yml) | Fail a pull request on a new or regressed invariant, with JUnit output |
+| [`ci/attest-bundle.yml`](ci/attest-bundle.yml) | Bundle the evidence and attest its digest |
 
 ## Install
 
 ```bash
-pip install agentcrash-core            # core: SDK + control plane client
+pip install agentcrash-core            # core: SDK and CLI
 pip install "agentcrash-core[server]"  # control-plane service extras
 ```
 
-`@ac.tool` is newer than the 0.4.0 release. To use it, install from this
-repository with `pip install -e .`.
-
 ## Minimal counter agent (`minimal_agent/app.py`)
 
-Stdlib + `agentcrash` only (enforced by `tests/test_second_app.py`). From the
+Stdlib and `agentcrash` only (enforced by `tests/test_second_app.py`). From the
 repository root:
 
 ```python
@@ -52,27 +57,14 @@ with ac.run(name="my-run") as run:
         ...  # your recovery logic; AgentCrash never orchestrates it
 ```
 
-What the decorator does:
+The [README](../README.md#what-actool-does) says what each fault does to the
+call. To record by hand, use `run.step`, `run.maybe_fault` and
+`step.record_tool`. Judge either trace with invariants.
 
-- It records each call in the open run, inside the open step or else a step
-  named after the tool. Arguments are recorded by parameter name, without
-  `self` or `cls`.
-- Outside a run the tool runs unrecorded and `ac.unrecorded_calls` goes up. A
-  new `threading.Thread` does not inherit the run.
-- `timeout_after_commit` calls the function, then raises `InjectedTimeout`.
-  `timeout_before_commit` raises it without calling the function.
-- `poisoned_doc` and `concurrent_update` change the value the caller receives.
-- `mutating=False` marks a read-only tool, which `duplicate_mutating_effect`
-  skips. `untrusted_output=True` marks the output as untrusted.
-- Async functions work the same way.
+## Control-plane auth
 
-To record by hand, use `run.step`, `run.maybe_fault` and `step.record_tool`.
-Judge either trace with invariants.
-
-## Auth
-
-Set `AGENTCRASH_API_TOKENS` (comma-separated) on the control plane to
-require credentials on every `/v1/*` API call; pass the same value as
-`api_key` in `WorkflowConfig` (sent as an `Authorization` header).
-Unset means loopback mode: all local traffic accepted. Lab static
-assets stay public either way.
+Set `AGENTCRASH_API_TOKENS` (comma-separated) on the control plane to require
+credentials on every `/v1/*` API call. Pass the same value as `api_key` in
+`WorkflowConfig`, which sends it as an `Authorization` header. Unset means
+loopback mode: all local traffic is accepted. Lab static assets stay public
+either way.

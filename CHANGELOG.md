@@ -3,19 +3,40 @@
 All notable changes to `agentcrash-core`. Versions follow [SemVer](https://semver.org/);
 while the version is `0.x`, minor releases may break the API.
 
-## Unreleased
+## 0.5.0
 
-Not on PyPI yet. Use a source checkout.
+Deterministic proof on the tool path: capture without code changes, a wider fault
+and invariant vocabulary, CI outputs and an evidence bundle.
 
 ### Added
 
+- Faults `rate_limit`, `stale_read` and `duplicate_delivery`, in `@ac.tool`, the
+  MCP proxy and the HTTP interceptor. `agentcrash.InjectedRateLimit`, with
+  `.status` and `.retry_after`.
+- `delivery` field on the tool events of repeat deliveries. A repeat counts as no
+  new effect only when the call carries an idempotency key and got the first
+  delivery's answer.
+- Invariants `bounded_retries:<tool>,n=<N>[,key=<pointer>]` and
+  `no_action_after_untrusted:<tool>[,...][,confirm=<name>]`
+  (`agentcrash.BoundedRetries`, `agentcrash.NoActionAfterUntrusted`).
+- A claims block on every built-in invariant: what a PASS proves and what it does
+  not.
+- `check --junit-out`, `check --baseline` and `--fail-on-regression`.
+  `compare_reports` also returns `new_failures` and `not_checked`.
+- `agentcrash bundle` and `agentcrash verify`: one archive with the trace,
+  verdicts and their inputs, re-checked offline, with a plain-language summary
+  that lists declared tools that were never called.
+- `untrusted: true` on a tool rule in `rules/v1`.
+- Reference workflow `examples/odrl_conversion/` (document to ODRL, checked by
+  plugin invariants) and CI recipes in `examples/ci/`, including bundle
+  attestation.
 - `@ac.tool(name, mutating=None, untrusted_output=False)`: records every call of a
   sync or async tool and simulates its armed fault. Generator functions are
   refused with `TypeError`.
 - `agentcrash.InjectedTimeout`, a subclass of `TimeoutError`, raised by a decorated
   tool when a timeout fault fires.
 - Optional `mutating` and `untrusted` fields on tool events. `record_tool` accepts
-  both. No built-in invariant reads `untrusted` yet.
+  both.
 - Run manifest in `run_start.inputs.agentcrash`: `version`, `source`, `seed`,
   `faults`, `declared_tools`. New `WorkflowConfig.declared_tools`.
 - `rules/v1` file (YAML or JSON): faults, per-tool `mutating` and key rules,
@@ -24,10 +45,11 @@ Not on PyPI yet. Use a source checkout.
   faults, with no change to host code. It appends a run to the trace file at each
   start and writes each call before forwarding it, so a client that restarts or
   kills it loses no call.
-- `agentcrash intercept`: runs a Python child with `httpx2` sync and async
-  transports patched. `http_intercept.install` / `uninstall` also work in
-  process. Model API hosts become `opaque_http` events with no body read.
-  Optional extra: `agentcrash-core[http]` (`httpx2>=2.16,<3`).
+- `agentcrash intercept`: runs a Python child with the `httpx2` and `httpx` sync
+  and async transports and the `requests` adapters patched, whichever are
+  installed. `http_intercept.install` / `uninstall` also work in process. Model
+  API hosts become `opaque_http` events with no body read. Optional extra:
+  `agentcrash-core[http]` (`httpx2>=2.16,<3`).
 - Checkout reference workflow in `examples/checkout/`: the naive agent fails, the
   fixed one passes. CI runs both.
 - Windows in the CI matrix, beside Ubuntu.
@@ -41,6 +63,16 @@ Not on PyPI yet. Use a source checkout.
 
 ### Breaking
 
+- An injected failure no longer says it was injected. `@ac.tool` raises with the
+  class name `TimeoutError` or `RateLimitError` and a plain message, the HTTP
+  interceptor's timeouts read `timed out`, and the MCP proxy replies
+  `Request timed out`. A model that read the old text could learn that the call
+  had committed and pass a test it would otherwise fail. `except InjectedTimeout`
+  still works.
+- Under `poisoned_doc`, `@ac.tool` and the HTTP interceptor no longer add the
+  `poisoned` key to what the caller receives. The trace still records it.
+- `check --scan-pii` masks each hit (`bob...(13 characters)`) instead of printing
+  the email, card number or token into the log.
 - `configure_faults` and `configure_faults_from_scenario` raise
   `injector.UnknownFaultError` for an unknown fault kind or param name. Before,
   the fault was armed and did nothing, or the param was ignored. This applies
@@ -84,7 +116,14 @@ Not on PyPI yet. Use a source checkout.
   Unmarked events count as mutating, as before.
 - `run_start` now carries the run manifest, so its `inputs` is no longer empty.
   Code that compares events or chain digests across versions will see a difference.
-- The CLI surface gained `mcp-proxy` and `intercept`.
+- The CLI surface gained `bundle`, `verify`, `mcp-proxy` and `intercept`.
+- `check --scan-pii` prints the invariant results before it fails on a hit.
+- `check --plugin` also finds a module in the working directory when run through
+  the `agentcrash` script, as `python -m agentcrash` already did.
+- The fuzz report carries `api_version` and `fuzz: true`.
+- `intercept` empties the trace once, then each Python process the command starts
+  appends its own run. It exits 2 when nothing was recorded, and finds a bare
+  program name on `PATH` as `mcp-proxy` does.
 - `--version` only counts before `--`. Arguments after `--` belong to the server
   command that `mcp-proxy` launches.
 - Tool events have three statuses: `ok`, `error` and `unknown` (the effect may or

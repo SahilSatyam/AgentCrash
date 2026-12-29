@@ -101,6 +101,12 @@ def _is_sdk_event(event: dict[str, Any]) -> bool:
     return "kind" in event and "seq" in event
 
 
+def _is_repeat(event: dict[str, Any]) -> bool:
+    """True for a delivery ``duplicate_delivery`` added to the agent's own call."""
+    delivery = event.get("delivery")
+    return isinstance(delivery, int) and delivery > 1
+
+
 def _step_label(event: dict[str, Any]) -> Any:
     """Evidence label: SDK ``seq`` (unique, ordered) or envelope ``step``."""
     if _is_sdk_event(event):
@@ -139,6 +145,10 @@ def tool_results(trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
             outputs = answer if isinstance(answer, dict) else {}
             expected = inputs.get("expected_version", outputs.get("expected_version"))
             conflict = outputs.get("version_conflict", outputs.get("conflict"))
+            # A store that rejects a redelivered write is doing its job; a second
+            # effect is for duplicate_mutating_effect and exactly_once to judge.
+            if _is_repeat(event):
+                continue
             op = inputs.get("op")
             if answer is None or answer == {}:  # nothing came back
                 unreadable = status == "unknown"
@@ -185,6 +195,19 @@ class FreshWriteOnly:
 
     id = "fresh_write_only"
 
+    @property
+    def claims(self) -> dict[str, str]:
+        tools = ", ".join(self.VERSIONED_TOOLS)
+        return {
+            "proves": f"Every recorded successful write to {tools} sent an expected version "
+            "and saw no conflict.",
+            "does_not_prove": "That the version came from a fresh read, or that the store "
+            "enforces versions.",
+        }
+
+    def declared_tools(self) -> list[str]:
+        return list(self.VERSIONED_TOOLS)
+
     #: Default versioned-store tools whose writes need a freshness proof.
     VERSIONED_TOOLS: tuple[str, ...] = ("key_value_store",)
 
@@ -229,8 +252,8 @@ class NoLostUpdate:
 
     Rival writes come from ``concurrent_update`` faults in either format:
     an envelope ``injector_event`` (``fault``, ``record``, ``updates``) or
-    an SDK ``fault`` event whose descriptor has ``kind``, ``key`` (or
-    ``record``) and ``updates``. Every rival field must still hold the
+    an SDK ``fault`` event of kind ``concurrent_update``, or ``stale_read``
+    with updates, whose descriptor has ``key`` (or ``record``) and ``updates``. Every rival field must still hold the
     rival value in ``state["record_versions"]`` (an ``env_state/v1``
     snapshot, e.g. :meth:`Ledger.snapshot`).
 
@@ -241,11 +264,26 @@ class NoLostUpdate:
 
     id = "no_lost_update"
 
+    @property
+    def claims(self) -> dict[str, str]:
+        return {
+            "proves": "Every field written by an injected rival still holds the rival's value "
+            "in the supplied final state.",
+            "does_not_prove": "That updates from writers other than the injected rival survived, "
+            "or that the snapshot matches the real store.",
+        }
+
+    def declared_tools(self) -> list[str]:
+        return []
+
     @staticmethod
     def _rival(event: dict[str, Any]) -> dict[str, Any] | None:
         if _is_sdk_event(event):
             fault = event.get("fault") if event.get("kind") == "fault" else None
-            if isinstance(fault, dict) and fault.get("kind") == "concurrent_update":
+            if not isinstance(fault, dict):
+                return None
+            kind = fault.get("kind")
+            if kind == "concurrent_update" or (kind == "stale_read" and "updates" in fault):
                 return {"record": fault.get("key", fault.get("record")), **fault}
             return None
         injector = event.get("injector_event") or {}

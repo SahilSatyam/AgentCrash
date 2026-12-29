@@ -16,6 +16,29 @@ COMMAND_FLAGS = {
         "--format",
         "--scan-pii",
         "--verify-chain",
+        "--signing-key",
+        "--fuzz",
+        "--max-cases",
+        "--seed",
+        "--junit-out",
+        "--baseline",
+        "--fail-on-regression",
+    ],
+    "bundle": [
+        "--trace",
+        "--report",
+        "--out",
+        "--state",
+        "--policy",
+        "--rules",
+        "--plugin",
+        "--signing-key",
+        "--allow-pii",
+    ],
+    "verify": [
+        "--plugin",
+        "--signing-key",
+        "--format",
     ],
     "serve": [
         "--port",
@@ -26,6 +49,13 @@ COMMAND_FLAGS = {
         "--trace-out",
         "--seed",
         "--workflow",
+    ],
+    "intercept": [
+        "--rules",
+        "--trace-out",
+        "--seed",
+        "--workflow",
+        "--project",
     ],
 }
 

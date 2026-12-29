@@ -289,7 +289,7 @@ def test_injected_timeout_seen_by_client_and_traced(tmp_path, start):
     reply = client.ask(_call(1, "payments.charge", {"order_id": "o-1"}))
     assert client.finish() == (0, [])
 
-    text = "agentcrash: injected timeout on payments.charge"
+    text = "Request timed out"
     content = [{"type": "text", "text": text}]
     result = {"resultType": "complete", "content": content, "isError": True}
     assert reply == {"jsonrpc": "2.0", "id": 1, "result": result}
@@ -384,7 +384,7 @@ def test_timeout_after_commit_commits_once_server_side(tmp_path, start, shape):
     assert len((tmp_path / "ledger.jsonl").read_text(encoding="utf-8").splitlines()) == 1
     assert "charge_id" not in json.dumps(reply)
     if shape == "jsonrpc_error":
-        message = "agentcrash: injected timeout on payments.charge"
+        message = "Request timed out"
         assert reply == {"jsonrpc": "2.0", "id": 1, "error": {"code": -32001, "message": message}}
     else:
         assert reply["result"]["isError"] is True
@@ -399,7 +399,7 @@ def test_timeout_after_commit_on_a_failed_call_is_not_a_commit(tmp_path, start):
     reply = client.ask(_call(1, "a", {"reply": {"result": {"content": [], "isError": True}}}))
     client.finish()
 
-    assert reply["result"]["content"][0]["text"] == "agentcrash: injected timeout on a"
+    assert reply["result"]["content"][0]["text"] == "Request timed out"
     (event,) = _tool_events(tmp_path)
     assert event["status"] == "error"
     assert event["error"] == "InjectedTimeout: timeout_after_commit on a"
@@ -865,7 +865,7 @@ def test_server_command_is_resolved_on_path(tmp_path, start):
 
 def test_program_in_working_directory_is_not_preferred(tmp_path, monkeypatch):
     """A launcher planted in the working directory never shadows the one on PATH."""
-    from agentcrash.mcp_proxy import _resolve_program
+    from agentcrash._program import resolve_program
 
     name = "fake-launcher.cmd" if os.name == "nt" else "fake-launcher"
     planted, installed = tmp_path / "project", tmp_path / "bin"
@@ -876,10 +876,10 @@ def test_program_in_working_directory_is_not_preferred(tmp_path, monkeypatch):
     monkeypatch.chdir(planted)
 
     monkeypatch.setenv("PATH", str(installed))
-    assert Path(_resolve_program("fake-launcher")).parent == installed
+    assert Path(resolve_program("fake-launcher")).parent == installed
     # Relative entries mean "the working directory", so they are skipped too.
     monkeypatch.setenv("PATH", os.pathsep.join([".", ""]))
-    assert _resolve_program("fake-launcher") == "fake-launcher"
+    assert resolve_program("fake-launcher") == "fake-launcher"
 
 
 def test_version_flag_after_separator_belongs_to_the_server(tmp_path, start):

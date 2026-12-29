@@ -104,7 +104,12 @@ def trace_warnings(trace: list[dict[str, Any]]) -> list[str]:
 
 
 def compare_reports(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any]:
-    """Diff two evaluation reports; flags regressions and fixes."""
+    """Diff two evaluation reports.
+
+    ``regressions`` passed before and fail now; ``new_failures`` fail now and are
+    not in the baseline; ``fixes`` failed before and pass now; ``not_checked`` are
+    in the baseline only. ``regression`` is True when ``regressions`` is not empty.
+    """
     base = {r["id"]: r.get("passed") for r in baseline.get("results", [])}
     cand = {r["id"]: r.get("passed") for r in candidate.get("results", [])}
     regressions = sorted(i for i, ok in cand.items() if ok is False and base.get(i) is True)
@@ -115,6 +120,8 @@ def compare_reports(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict
         "regressions": regressions,
         "fixes": fixes,
         "regression": bool(regressions),
+        "new_failures": sorted(i for i, ok in cand.items() if ok is False and i not in base),
+        "not_checked": sorted(i for i in base if i not in cand),
     }
 
 

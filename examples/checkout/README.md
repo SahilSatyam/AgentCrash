@@ -86,7 +86,7 @@ python -m agentcrash mcp-proxy --rules traces/rules.yaml --trace-out traces/mcp-
 ```
 
 The proxy prints what the client receives, one JSON-RPC reply per line. The first
-is `agentcrash: injected timeout on payments.charge` with `isError: true`. The
+is `Request timed out` with `isError: true`. The
 server had already committed `ch_1`, so the second reply reports a new charge,
 `ch_2`. Check the trace:
 
@@ -126,6 +126,9 @@ interceptor work: run on their own, they record no trace and give no verdict.
 |---|---|
 | `mcp_server.py [--ledger PATH]` | Newline-delimited JSON-RPC 2.0 on stdio: `initialize`, `tools/list`, `tools/call` for `payments.charge`, `payments.status`, `kb.read` |
 | `payments_api.py --port N [--ledger PATH]` | HTTP on 127.0.0.1: `POST /v1/charges` (honours `Idempotency-Key`), `GET /v1/charges/<order_id>` |
+
+The [LangChain integration log](../../docs/integration-logs/langchain-requests.md)
+drives the HTTP fixture with a real agent through `agentcrash intercept`.
 
 With `--ledger`, each committed charge appends one JSON line to the file. Two
 charges with the same arguments and no idempotency key commit twice.

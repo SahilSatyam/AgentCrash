@@ -1,0 +1,58 @@
+# Copy to .github/workflows/ in your repository.
+#
+# Checks an agent's trace in CI, packs the result into a bundle and attests the
+# bundle's digest, so its origin rests on the CI runner and not on a local key.
+# Replace the "Run the agent" step, the invariants and the trace path with yours.
+#
+# Public repositories can use attestations on every plan. For private ones, check
+# that your GitHub plan includes them.
+#
+# Anyone with the bundle can then check both halves:
+#   gh attestation verify evidence.zip --repo <owner>/<repo>
+#   python -m agentcrash verify evidence.zip
+
+name: agent-evidence
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  evidence:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install "agentcrash-core>=0.5,<0.6"
+      - name: Run the agent
+        run: python my_agent.py  # writes traces/agent.jsonl
+      - name: Check
+        run: >
+          python -m agentcrash check --trace traces/agent.jsonl --verify-chain
+          --invariant exactly_once:payments.charge --report-out reports/verdict.json
+          --junit-out reports/junit.xml
+      - name: Bundle
+        if: always()  # a failing verdict is evidence too
+        run: >
+          python -m agentcrash bundle --trace traces/agent.jsonl
+          --report reports/verdict.json --out evidence.zip
+      - uses: actions/attest@v4
+        if: always()
+        with:
+          subject-path: evidence.zip
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evidence
+          path: |
+            evidence.zip
+            reports/junit.xml

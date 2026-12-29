@@ -19,6 +19,9 @@ CANDIDATES = [
     "src/agentcrash/_sink.py",
     "src/agentcrash/rules.py",
     "src/agentcrash/mcp_proxy.py",
+    "src/agentcrash/junit.py",
+    "src/agentcrash/bundle.py",
+    "src/agentcrash/_program.py",
 ]
 
 BANNED_MODULES = {"time", "datetime", "random"}

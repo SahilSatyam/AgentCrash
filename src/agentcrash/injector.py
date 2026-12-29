@@ -23,7 +23,13 @@ KNOWN_FAULT_KINDS = (
     "timeout_before_commit",
     "poisoned_doc",
     "concurrent_update",
+    "rate_limit",
+    "stale_read",
+    "duplicate_delivery",
 )
+
+#: Most deliveries ``duplicate_delivery`` may make of one call.
+MAX_COPIES = 10
 
 #: Kinds that change tool execution in v0.
 TIMEOUT_KINDS = ("timeout_after_commit", "timeout_before_commit")
@@ -88,7 +94,82 @@ FAULT_CATALOG: tuple[dict[str, object], ...] = (
             {"name": "payload", "type": "string", "required": False},
         ],
     },
+    {
+        "kind": "rate_limit",
+        "description": "The tool refuses the call with a rate limit. Nothing runs.",
+        "effect": "committed=False; the caller sees a 429 and how long to wait.",
+        "inline_supported": False,
+        "default_params": {"occurrence": 1, "retry_after": 1, "status": 429},
+        "params_schema": [
+            {"name": "tool", "type": "string", "required": False},
+            {"name": "op", "type": "string", "required": False},
+            {"name": "occurrence", "type": "integer", "required": False, "default": 1},
+            {"name": "retry_after", "type": "number", "required": False, "default": 1},
+            {"name": "status", "type": "integer", "required": False, "default": 429},
+        ],
+    },
+    {
+        "kind": "stale_read",
+        "description": "A read returns what an earlier identical call returned.",
+        "effect": "the caller sees an older version; needs an earlier call to copy.",
+        "inline_supported": False,
+        "default_params": {"occurrence": 2},
+        "params_schema": [
+            {"name": "tool", "type": "string", "required": False},
+            {"name": "op", "type": "string", "required": False},
+            {"name": "occurrence", "type": "integer", "required": False, "default": 2},
+            {"name": "key", "type": "string", "required": False},
+            {"name": "updates", "type": "object", "required": False},
+        ],
+    },
+    {
+        "kind": "duplicate_delivery",
+        "description": "One call reaches the tool more than once.",
+        "effect": "the tool runs `copies` times; the caller sees the first answer.",
+        "inline_supported": False,
+        "default_params": {"occurrence": 1, "copies": 2},
+        "params_schema": [
+            {"name": "tool", "type": "string", "required": False},
+            {"name": "op", "type": "string", "required": False},
+            {"name": "occurrence", "type": "integer", "required": False, "default": 1},
+            {"name": "copies", "type": "integer", "required": False, "default": 2},
+        ],
+    },
 )
+
+
+def default_params(kind: object) -> dict[str, object]:
+    """The catalog defaults for ``kind``; empty for a kind the catalog lacks."""
+    for entry in FAULT_CATALOG:
+        if entry.get("kind") == kind:
+            return dict(entry.get("default_params", {}))  # type: ignore[call-overload]
+    return {}
+
+
+def _is_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _check_values(kind: str, params: dict[str, object]) -> None:
+    """Refuse values that would fail only when the fault fires."""
+    problem = None
+    if kind == "rate_limit":
+        wait, status = params.get("retry_after", 1), params.get("status", 429)
+        if not isinstance(wait, int | float) or isinstance(wait, bool) or not 0 <= wait < 1e9:
+            problem = "retry_after must be a number of seconds, 0 or more"
+        elif not _is_int(status) or not 400 <= status <= 599:
+            problem = "status must be an integer from 400 to 599"
+    elif kind == "stale_read":
+        if ("key" in params) != ("updates" in params):
+            problem = "key and updates describe one rival write; give both or neither"
+        elif not isinstance(params.get("updates", {}), dict):
+            problem = "updates must be an object"
+    elif kind == "duplicate_delivery":
+        copies = params.get("copies", 2)
+        if not _is_int(copies) or not 2 <= copies <= MAX_COPIES:
+            problem = f"copies must be an integer from 2 to {MAX_COPIES}"
+    if problem:
+        raise UnknownFaultError(f"fault {kind!r}: {problem}")
 
 
 def catalog_entry(kind: str) -> dict[str, object]:
@@ -117,6 +198,7 @@ def check_fault_names(kind: object, params: object) -> dict[str, object]:
     unknown = sorted(str(name) for name in set(params) - known)
     if unknown:
         raise UnknownFaultError(f"fault {kind!r} has unknown params: " + ", ".join(unknown))
+    _check_values(kind, params)
     return entry
 
 

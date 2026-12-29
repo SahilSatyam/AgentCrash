@@ -4,7 +4,7 @@ boundaries when those tools fail, with no model in the verdict.
 Framework-neutral core. Domain logic lives in the host workflow or a plugin package.
 """
 
-from agentcrash._faultsim import InjectedTimeout
+from agentcrash._faultsim import InjectedRateLimit, InjectedTimeout
 from agentcrash.evaluate import (
     compare_reports,
     evaluate_trace,
@@ -14,8 +14,10 @@ from agentcrash.evaluate import (
 )
 from agentcrash.events import SCHEMA_VERSION, make_event, validate_event
 from agentcrash.invariants import (
+    BoundedRetries,
     DuplicateMutatingEffect,
     ExactlyOnce,
+    NoActionAfterUntrusted,
     RequiredStep,
     ToolSucceeded,
 )
@@ -45,16 +47,19 @@ from agentcrash.server import (
     submit_evaluation,
 )
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 __all__ = [
     "SCHEMA_VERSION",
     "AgentCrash",
+    "BoundedRetries",
     "DuplicateMutatingEffect",
     "ExactlyOnce",
     "FaultPolicy",
+    "InjectedRateLimit",
     "InjectedTimeout",
     "MemoryStorage",
+    "NoActionAfterUntrusted",
     "PostgresStorage",
     "RequiredStep",
     "RunContext",
