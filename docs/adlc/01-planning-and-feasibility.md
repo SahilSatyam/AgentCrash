@@ -84,7 +84,7 @@ PRD section 9 is the current risk list (recruiting, proxy coverage gaps, HTTP ru
 
 Go, already taken, for the 0.4.0 package.
 
-The owner replied `go` for 0.5.0: V0 and V1 are done, neither released. The validation gate in PRD section 6 decides whether anything beyond 0.5.0 is built. If recruiting fails inside the window the owner sets, 0.5.0 ships as specified and the gate is logged as not run.
+The owner replied `go` for 0.5.0. It ships V0 to V3. The validation gate in PRD section 6 was to decide whether anything beyond V1 was built; recruiting was not possible, so under stop rule 4 the gate is logged as [not run](../validation-gate.md) and 0.5.0 ships as specified.
 
 ## 9. Open questions
 
