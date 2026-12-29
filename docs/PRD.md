@@ -1,6 +1,6 @@
 # AgentCrash PRD: deterministic proof on the tool path
 
-- **Status:** Final draft for owner approval. Do not implement until the owner replies `go`.
+- **Status:** Delivered in 0.5.0. The owner replied `go`; the validation gate (section 6) [did not run](validation-gate.md). The text below is the PRD as approved.
 - **Date:** 2026-12-15
 - **Baseline:** `agentcrash-core` 0.4.0 (tag `v0.4.0`, branch `develop`).
 - **Target release:** 0.5.0.
@@ -223,11 +223,13 @@ Release 0.5.0 after V3. Decide the `develop` to `main` path before V0.
 
 ## 10. Open questions for the owner
 
-1. Which real open-source agent should FR-REF-2 target? It is built in V1 before any recruiting, so pick from public example repos. It needs MCP or HTTP tools, async loops, and an active maintainer.
-2. Who can you reach for the 5 developer and 3 governance conversations, and by what date does the gate run or get skipped?
-3. Should the ODRL conversion workflow (FR-REF-3) live in this repo's `examples/` or in your archived `NL-to-ODRL` project?
-4. Yank 0.2.0 (it shipped domain code)? The earlier roadmap still lists it open.
-5. Is the `develop` to `main` flow for 0.4.0 intentional?
+All but the fourth are closed.
+
+1. FR-REF-2 target: the DSPy airline agent over MCP, then LangChain's Requests toolkit over HTTP.
+2. Validation sessions: none; the [gate did not run](validation-gate.md).
+3. ODRL workflow: in this repo, `examples/odrl_conversion/`.
+4. Yank 0.2.0 (it shipped domain code)? Open. It needs the owner's PyPI account.
+5. `develop` to `main`: `main` holds releases, and 0.5.0 merged `develop` into it.
 
 ---
 

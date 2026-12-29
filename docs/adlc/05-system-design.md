@@ -1,9 +1,9 @@
 # 05 -- System design and architecture (AgentCrash)
 
-**Status:** Aligned to the PRD -- **Owner:** Tech lead -- **Describes:** `agentcrash-core` 0.4.0, plus `@ac.tool`, the MCP proxy and the HTTP interceptor (unreleased)
+**Status:** Aligned to the PRD -- **Owner:** Tech lead -- **Describes:** `agentcrash-core` 0.5.0
 **Product direction:** [`docs/PRD.md`](../PRD.md), target 0.5.0. The owner replied `go` on the [implementation plan](../plans/0.5.0-core-implementation-plan.md).
 **Deps:** `pyyaml` and `jsonschema`; extras `server`, `http`, `dev`. Import name `agentcrash`, MIT, Python 3.11+.
-The HTTP interceptor is built and unreleased; it is not in the diagrams below. `bundle` / `verify` are not built.
+The diagrams below show the SDK, `check`, the control plane and the MCP proxy. The HTTP interceptor (`http_intercept.py`) patches `httpx2`, `httpx` and `requests` inside the agent's process and records through the same SDK. `bundle` packs a checked trace and report into one archive; `verify` re-reads it, checks every digest and chain and runs the invariants again (`bundle.py`, ADR-016).
 
 ## 1. Startup lens
 

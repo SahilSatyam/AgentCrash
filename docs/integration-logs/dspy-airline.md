@@ -62,6 +62,11 @@ The traces are in [`dspy-airline/traces/`](dspy-airline/traces/).
 `no_ticket_filed` is a host invariant in
 [`airline_invariants.py`](dspy-airline/airline_invariants.py).
 
+These runs predate a change to the injected error text, which then read
+`agentcrash: injected timeout on book_itinerary`. It did not say whether the
+booking had committed. The text is now `Request timed out`; see the
+[LangChain log](langchain-requests.md#the-bug-the-first-run-found).
+
 ## The failure the tutorial does not plan for
 
 DSPy raises on an `isError` tool result and hands the error text to the model.

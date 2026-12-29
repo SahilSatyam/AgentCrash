@@ -1,8 +1,8 @@
 # 02 - Product Requirements Document and Project Brief (AgentCrash)
 
-**Status:** Aligned to the PRD | **Owner:** Founder (product) | **Baseline:** `agentcrash-core` 0.4.0
+**Status:** Aligned to the PRD | **Owner:** Founder (product) | **Baseline:** `agentcrash-core` 0.5.0
 **Product source of truth:** [`docs/PRD.md`](../PRD.md) (2026-12-15), target 0.5.0. The owner replied `go` on the [implementation plan](../plans/0.5.0-core-implementation-plan.md).
-**This file:** the short brief. It states who the product is for, what 0.4.0 does, what 0.5.0 is allowed to add, and where the overhead number lives. It does not restate the requirement tables.
+**This file:** the short brief. It states who the product is for, what it did at 0.4.0, what 0.5.0 added, and where the overhead number lives. It does not restate the requirement tables.
 
 ## 1. Summary
 
@@ -28,9 +28,9 @@ Statements about what users want are hypotheses until the PRD section 6 sessions
 
 ## 3. Personas
 
-| Persona | Role | Touchpoint today (0.4.0) | Touchpoint in the PRD (not in 0.4.0) |
+| Persona | Role | Touchpoint at 0.4.0 | Added in 0.5.0 |
 |---|---|---|---|
-| Host developer (primary) | Owns an agent; wants a first verdict | `AgentCrash`, `ac.run`, `step`, `record_tool`, `maybe_fault`, `@ac.workflow`, `agentcrash check` | `@ac.tool`, MCP proxy and HTTP interceptor (all built, unreleased). Target: first verdict in under 15 minutes |
+| Host developer (primary) | Owns an agent; wants a first verdict | `AgentCrash`, `ac.run`, `step`, `record_tool`, `maybe_fault`, `@ac.workflow`, `agentcrash check` | `@ac.tool`, MCP proxy and HTTP interceptor. Target: first verdict in under 15 minutes (not measured: the validation gate did not run) |
 | Invariant author | Encodes a host rule | `register_verifier`, `check --plugin` | Same, plus a claims block on every built-in ("Proves" / "Does not prove") |
 | CI job | Fails the build on a violated invariant | Exit codes, JSON report, `--fuzz`, `--verify-chain` | JUnit next to JSON; `--baseline` with `--fail-on-regression` |
 | Governance reader (secondary, not a build target) | Reads what was and was not tested | A JSON report and a hash chain. HMAC helps only if they hold the key | Bundle summary, `verify`, declared-but-unexercised list. CI attestation is a recipe (FR-EVD-4), not a new signature scheme |
@@ -68,15 +68,15 @@ Success: a verdict with no model and no bundled demo. The overhead bench measure
 2. Call `fetch_live_patch`. Output must validate as `policy_patch/v1` or it is refused.
 3. Review the diff from `diff_policies`, apply with `policy.apply_patch`, re-run the host workflow, and re-check. The verdict still comes from the invariants.
 
-The next two journeys need a source checkout. They are not in the 0.4.0 release.
+The next two journeys are new in 0.5.0.
 
-### Journey 5: decorate a tool (unreleased)
+### Journey 5: decorate a tool
 
 1. Add `@ac.tool("payments.charge")` to the tool and `mutating=False` to reads.
 2. Arm a fault and run the workflow inside `ac.run`. The agent sees `InjectedTimeout`.
 3. Write `ac.trace(run_id)` to JSONL and run `check`.
 
-### Journey 6: MCP tools, no code change (unreleased)
+### Journey 6: MCP tools, no code change
 
 1. Write a rules file that names the fault and marks read-only tools.
 2. In the MCP client's settings, launch `agentcrash mcp-proxy --rules rules.yaml --trace-out mcp.jsonl -- <server command>` in place of the server.
@@ -103,7 +103,7 @@ Other shipped targets, also owned by doc 12: 100-step trace at most 2 MB (measur
 
 In the 0.4.0 package: SDK, four fault kinds, four built-in invariants plus plugins, tracer, optional HMAC, OpenTelemetry-compatible span dicts with no extra required dependency, seeded fuzzer on `check --fuzz`, policy schemas and merge patch, control plane (SQLite WAL default), `check` and `serve`.
 
-Specified for 0.5.0 and not in 0.4.0, in PRD order: V0 docs and decorator (done, unreleased), V1 MCP proxy and HTTP interceptor plus two reference workflows (built and unreleased, including the [real-agent run](../integration-logs/dspy-airline.md)), V2 three more faults and three more invariants with claims blocks plus JUnit and baseline gating, V3 bundle and `verify`. The ODRL workflow is one reference example through `--plugin` (FR-REF-3), and only if the validation gate allows it. ODRL logic does not re-enter `src/`.
+Added in 0.5.0, in PRD order: the decorator and docs (V0); the MCP proxy, HTTP interceptor and reference workflows, with real-agent runs over [MCP](../integration-logs/dspy-airline.md) and [HTTP](../integration-logs/langchain-requests.md) (V1); three more faults, more invariants with claims blocks, JUnit and baseline gating (V2); `bundle` and `verify` (V3). The ODRL workflow is a reference example loaded through `--plugin` (FR-REF-3). ODRL logic does not re-enter `src/`.
 
 Cut from v1, with the trigger that would bring each item back: PRD Appendix B. That includes per-framework adapter packages, plugin entry-point discovery, LLM-layer faults, sweeps and pass^k, a control map to NIST or the EU AI Act, Ed25519 signing, and generic diagnose/replay.
 

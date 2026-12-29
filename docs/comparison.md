@@ -1,6 +1,7 @@
 # How AgentCrash compares
 
-The projects are the ones in [PRD](PRD.md) Appendix A.1 and A.2. Data was
+The projects are the ones in [PRD](PRD.md) Appendix A.1 and A.2. The rows about
+AgentCrash describe 0.5.0. Data about the other projects was
 collected on 2026-12-28 from the GitHub REST API, pypistats.org, PyPI and each
 project's README.
 
@@ -16,7 +17,7 @@ Read this with its limits:
 
 | Project | Layer | Verdict style | License | Source | Collected |
 |---|---|---|---|---|---|
-| AgentCrash 0.4.0 plus `@ac.tool` in this repository | Faults at the tool calls you wrap | Deterministic invariants, no model | MIT | [README](../README.md), [invariants](../src/agentcrash/invariants.py), [LICENSE](../LICENSE) | 2026-12-28 |
+| AgentCrash 0.5.0 | Faults at tool calls: decorator, SDK, MCP proxy, HTTP interceptor | Deterministic invariants, no model | MIT | [README](../README.md), [invariants](../src/agentcrash/invariants.py), [LICENSE](../LICENSE) | 2026-12-29 |
 | agent-chaos | LLM and tool faults, stream cuts, prompt-injection input | Assertions, plus DeepEval and Pydantic Evals LLM judges | Apache-2.0 | [README](https://github.com/deepankarm/agent-chaos#readme), [GitHub API](https://api.github.com/repos/deepankarm/agent-chaos) | 2026-12-28 |
 | BalaganAgent | Tool failures, delays, hallucinated values, context corruption, budget exhaustion | Reliability score, MTTR, error budgets | Apache-2.0 | [README](https://github.com/arielshad/balagan-agent#readme), [GitHub API](https://api.github.com/repos/arielshad/balagan-agent) | 2026-12-28 |
 | Khaos SDK | Security attacks and faults across LLM, HTTP, tools, filesystem, data and MCP | Security and resilience scores with CI thresholds | BSL 1.1; production use needs a commercial license | [README](https://github.com/ExordexLabs/khaos-sdk#readme) | 2026-12-28 |
@@ -29,11 +30,11 @@ Read this with its limits:
 
 | Dimension | AgentCrash | Others | Source | Collected |
 |---|---|---|---|---|
-| Verdict | Deterministic invariants, no model | Scores, MTTR, detectors or LLM judges in the projects above | [invariants](../src/agentcrash/invariants.py), [verifiers](../src/agentcrash/verifiers.py), [agent-chaos](https://github.com/deepankarm/agent-chaos#readme), [BalaganAgent](https://github.com/arielshad/balagan-agent#readme), [Khaos](https://github.com/ExordexLabs/khaos-sdk#readme) | 2026-12-28 |
-| Side-effect invariants (duplicate effect, lost update) | Built in | Not seen | [verifiers](../src/agentcrash/verifiers.py), [agent-chaos](https://github.com/deepankarm/agent-chaos#readme), [BalaganAgent](https://github.com/arielshad/balagan-agent#readme), [Khaos](https://github.com/ExordexLabs/khaos-sdk#readme), [agentic-chaos](https://pypi.org/project/agentic-chaos/) | 2026-12-28 |
-| Tamper-evident trace | Hash chain, optional HMAC | Not seen | [sdk](../src/agentcrash/sdk.py), [agent-chaos](https://github.com/deepankarm/agent-chaos#readme), [BalaganAgent](https://github.com/arielshad/balagan-agent#readme), [Khaos](https://github.com/ExordexLabs/khaos-sdk#readme), [agentic-chaos](https://pypi.org/project/agentic-chaos/) | 2026-12-28 |
-| Injection without code changes | No. You wrap tools with `@ac.tool` or call the SDK | AgentChaos patches the HTTP client at runtime | [sdk](../src/agentcrash/sdk.py), [AgentChaos](https://github.com/IntelligentDDS/AgentChaos#readme) | 2026-12-28 |
-| CI output | Exit codes and JSON reports | Khaos has JUnit output, thresholds and baseline gating | [cli](../src/agentcrash/cli.py), [Khaos](https://github.com/ExordexLabs/khaos-sdk#readme) | 2026-12-28 |
+| Verdict | Deterministic invariants, no model, each with a stated limit | Scores, MTTR, detectors or LLM judges in the projects above | [invariants](../src/agentcrash/invariants.py), [verifiers](../src/agentcrash/verifiers.py), [agent-chaos](https://github.com/deepankarm/agent-chaos#readme), [BalaganAgent](https://github.com/arielshad/balagan-agent#readme), [Khaos](https://github.com/ExordexLabs/khaos-sdk#readme) | 2026-12-29 |
+| Side-effect invariants (duplicate effect, exactly once, lost update) | Built in | Not seen | [invariants](../src/agentcrash/invariants.py), [agent-chaos](https://github.com/deepankarm/agent-chaos#readme), [BalaganAgent](https://github.com/arielshad/balagan-agent#readme), [Khaos](https://github.com/ExordexLabs/khaos-sdk#readme), [agentic-chaos](https://pypi.org/project/agentic-chaos/) | 2026-12-29 |
+| Re-checkable evidence | Hash chain, optional HMAC, a bundle that `verify` re-checks offline | Not seen | [bundle](../src/agentcrash/bundle.py), [agent-chaos](https://github.com/deepankarm/agent-chaos#readme), [BalaganAgent](https://github.com/arielshad/balagan-agent#readme), [Khaos](https://github.com/ExordexLabs/khaos-sdk#readme), [agentic-chaos](https://pypi.org/project/agentic-chaos/) | 2026-12-29 |
+| Injection without code changes | For stdio MCP servers, and for Python agents using `httpx2`, `httpx` or `requests` | AgentChaos patches the HTTP client of LLM APIs at runtime | [MCP proxy](../src/agentcrash/mcp_proxy.py), [HTTP interceptor](../src/agentcrash/http_intercept.py), [AgentChaos](https://github.com/IntelligentDDS/AgentChaos#readme) | 2026-12-29 |
+| CI output | Exit codes, JSON, JUnit and baseline gating | Khaos has JUnit output, thresholds and baseline gating | [cli](../src/agentcrash/cli.py), [Khaos](https://github.com/ExordexLabs/khaos-sdk#readme) | 2026-12-29 |
 | Budget and cost checks | None | BalaganAgent injects budget exhaustion; agentchaos-reliability gates on cost | [fault catalog](../src/agentcrash/injector.py), [BalaganAgent](https://github.com/arielshad/balagan-agent#readme), [agentchaos-reliability](https://pypi.org/project/agentchaos-reliability/) | 2026-12-28 |
 
 ## Traction snapshot

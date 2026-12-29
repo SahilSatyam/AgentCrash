@@ -99,7 +99,11 @@ trace verifies. `test_rules.py` covers valid and rejected `rules/v1` files.
 | `test_minimal_agent_end_to_end` | `examples/minimal_agent/app.py` runs against the SDK |
 | `test_injected_timeout_seen_by_client_and_traced`, `test_uncovered_tool_calls_are_recorded` | A scripted client sees the injected timeout through the proxy, and calls with no fault are recorded |
 | `test_non_tool_messages_pass_through_unchanged`, `test_client_code_unchanged` | The proxy relays other traffic byte for byte and needs no client change |
-| `test_checkout_naive_fails_fixed_passes` | The checkout agent's naive variant exits 1 and the fixed one exits 0 |
+| `test_checkout_naive_fails_fixed_passes`, `test_odrl_naive_fails_fixed_passes` | Each reference workflow's naive variant exits 1 and the fixed one exits 0 |
+| `test_new_faults.py`, `test_http_clients.py` | The three newer faults across the decorator, the proxy and all three HTTP clients; errors never say they were injected |
+| `test_new_invariants.py` | Positive and negative fixtures for `bounded_retries` and `no_action_after_untrusted`; every built-in has a claims block |
+| `test_ci_outputs.py` | JUnit matches `tests/golden/check.junit.xml`; baseline gating |
+| `test_bundle.py` | `verify` works from the archive alone and refuses any changed byte |
 
 The proxy tests run real subprocesses with a hard timeout on each, so a pipe
 deadlock fails instead of hanging.
@@ -108,7 +112,7 @@ deadlock fails instead of hanging.
 
 | Rule | Test | Failure means |
 |---|---|---|
-| No wall-clock or global random in deterministic modules (`clock.py`, `tracer.py`, `ledger.py`, `injector.py`, `verifiers.py`, `invariants.py`, `_faultsim.py`, `_sink.py`, `rules.py`, `mcp_proxy.py`) | `test_acr001.py::test_no_wall_clock_or_global_random` | A banned import in a deterministic module |
+| No wall-clock or global random in deterministic modules (`clock.py`, `tracer.py`, `ledger.py`, `injector.py`, `verifiers.py`, `invariants.py`, `_faultsim.py`, `_sink.py`, `rules.py`, `mcp_proxy.py`, `junit.py`, `bundle.py`, `_program.py`) | `test_acr001.py::test_no_wall_clock_or_global_random` | A banned import in a deterministic module |
 | Core is domain-free | `test_generic_core.py::test_core_source_has_no_domain_vocabulary` | Banned vocabulary under `src/agentcrash/` |
 | Core import pulls no domain stacks | `test_lab.py::test_core_import_pulls_no_domain_stacks` | A heavy or domain dependency crept into import time |
 | A second host works on stdlib plus `agentcrash` only | `test_second_app.py` | The core leaked host assumptions |
@@ -134,6 +138,10 @@ py3.11, 3.12, 3.13 matrix for both ubuntu-latest and windows-latest
 | G3 tests | Tests | `uv run --no-sync pytest -q` | Any failure |
 | G4 determinism | Determinism lint (ACR001) | `uv run --no-sync pytest tests/test_acr001.py -q` | Banned wall-clock or random use |
 | G5 reference workflow | Reference workflow: checkout | `examples/checkout/agent.py` for each variant, then `agentcrash check` | Naive not exiting 1, or fixed not exiting 0 |
+| G6 JUnit | The JUnit output parses | Parse the XML from G5 | Unexpected test or failure count |
+| G7 wheel | job `wheel` | Build the wheel, run the ODRL workflow against it, bundle and verify | Wrong exit code, or `verify` refuses |
+
+`.github/workflows/evidence.yml` also attests a bundle on each push to `main` and verifies the attestation.
 
 Local equivalent on Windows (repo root):
 
@@ -150,22 +158,22 @@ only in doc 12.
 
 ## 8. PRD tests by milestone
 
-Each one is the acceptance test named in the PRD, not a new idea. The V0 row
-and the MCP and checkout parts of V1 are in the suite. The rest are planned.
+Each one is the acceptance test named in the PRD, not a new idea. All of them are
+in the suite.
 
 | When | Tests |
 |---|---|
 | V0 | Now in the suite. Decorator parity (`@ac.tool` trace equals the manual 3-call pattern) and `AGENTCRASH_DISABLED=1` leaving return values unchanged: `tests/test_tool_decorator.py`. The README framework guard: `tests/test_docs.py` |
 | V1 | In the suite: a scripted MCP client sees an injected timeout and a recorded call on an uncovered tool (`tests/test_mcp_proxy.py`), the checkout workflow fails on the naive retry and passes on the fixed one (`tests/test_reference_workflows.py`), and the HTTP interceptor covers named faults, opaque LLM traffic without a body parse, mapping defaults, the launcher, and a verdict on an HTTP trace (`tests/test_http_intercept.py`). Core still has two required dependencies (`tests/test_packaging.py`). The real-agent run needs a paid model and stays out of CI; see the [integration log](../integration-logs/dspy-airline.md) |
-| V2 | Each new fault: catalog params, SDK hook, trace records kind and params, seeded replay is byte-identical. Each new invariant: positive and negative fixtures. Registry test fails if a built-in lacks a claims block. JUnit golden file. A regression against `--baseline` exits non-zero |
-| V3 | Bundle reads without the source repo. One changed trace byte fails `verify`. Re-run verdicts match or the differing invariant is named. A declared tool that never ran is listed. Generated text contains the test-evidence sentence and the declared-only sentence |
+| V2 | In the suite. Each new fault: catalog params, SDK hook, trace records kind and params, seeded replay is byte-identical. Each new invariant: positive and negative fixtures. Registry test fails if a built-in lacks a claims block. JUnit golden file. A regression against `--baseline` exits non-zero |
+| V3 | In the suite. Bundle reads without the source repo. One changed trace byte fails `verify`. Re-run verdicts match or the differing invariant is named. A declared tool that never ran is listed. Generated text contains the test-evidence sentence and the declared-only sentence |
 
 The historical M0–M3 test map (fault catalog v2 as R2, sweeps as R4, diagnose/replay as R6) is retired. Doc 15 section 3 says which of those items survived.
 
 ## 9. Test data and fixtures
 
 - Tests build traces in code through the SDK or `TraceWriter`, in `tmp_path`.
-  There are no committed golden traces.
+  There are no committed golden traces. `tests/golden/check.junit.xml` is a golden JUnit file, not a trace.
 - All values are synthetic: neutral tool names (`payments.charge`,
   `crm.update`, `kv`), `a@b.co`-style emails, fixed card-like constants.
 - Redaction canaries (planted secret-shaped keys and emails) must never

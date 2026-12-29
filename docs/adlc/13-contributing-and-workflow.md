@@ -154,7 +154,7 @@ Gates (these are the CI steps in `.github/workflows/ci.yml`):
 ## 8. Release and versioning
 
 - SemVer. The package is `0.x`, so a minor release may break the API; every break gets a
-  migration row in `CHANGELOG.md`. Current version: 0.4.0 (verify with
+  migration row in `CHANGELOG.md`. Current version: 0.5.0 (verify with
   `python -m agentcrash --version`). The PRD's target is 0.5.0 and is not this version.
 - Release steps:
   1. Bump `version` in `pyproject.toml` and `__version__` in `src/agentcrash/__init__.py`

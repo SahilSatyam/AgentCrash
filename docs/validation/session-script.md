@@ -19,12 +19,12 @@ developer sessions and 3 governance-reader conversations. Record each one with t
 
 Send them:
 
-> Please have Python 3.11+, git, and an agent of yours that runs, with at least
+> Please have Python 3.11+ and an agent of yours that runs, with at least
 > one tool that changes something, pointed at a test or sandbox system. The
 > session runs that tool more than once, so it must not touch real data.
 
 Do not send the install guide in advance. Run the guide yourself once, on the
-commit it pins, within a day of the first session.
+latest release, within a day of the first session.
 
 ### 1. Questions first (10 minutes)
 
@@ -79,8 +79,7 @@ Change this definition only before the first session.
 Give them the [sample summary](governance-summary-prototype.md) with this
 sentence and nothing more:
 
-> This is a mock-up of a report that does not exist yet, built from a real test
-> run of a demo payment agent.
+> This is a report from a real test run of a demo payment agent.
 
 1. What was tested?
 2. What was not tested?
@@ -93,9 +92,9 @@ answer on its own.
 
 Then say:
 
-> The plan is that the CI system running the test signs a record of this file's
-> fingerprint, so you can later check that the file came out of that pipeline run
-> unchanged. It does not say the test was a good one.
+> The CI system running the test can sign a record of the bundle's fingerprint,
+> so you can later check that the file came out of that pipeline run unchanged.
+> It does not say the test was a good one.
 
 1. Does that answer your question about where this came from? What is left over?
 

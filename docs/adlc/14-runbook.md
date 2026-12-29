@@ -1,14 +1,14 @@
 # 14 - Runbook (Demo and Operator Guide)
 
-**Status:** Aligned to the PRD · **Owner:** Tech lead · **Baseline:** `agentcrash-core` 0.4.0, plus `@ac.tool`, `mcp-proxy` and `intercept` (unreleased, run from the source tree)
+**Status:** Aligned to the PRD · **Owner:** Tech lead · **Baseline:** `agentcrash-core` 0.5.0
 **Lens:** One page to prepare, one loop to demo, one table to survive surprises. No day-wise timeline.
 
 ## 1. Service overview
 
 | Item | Value |
 |---|---|
-| Product | `agentcrash-core` 0.4.0 (import `agentcrash`). Deterministic proof on the tool path. Chaos injection is the technique, not the headline |
-| CLI | `check`, `serve`, `mcp-proxy`, `intercept`; run as `python -m agentcrash` |
+| Product | `agentcrash-core` 0.5.0 (import `agentcrash`). Deterministic proof on the tool path. Chaos injection is the technique, not the headline |
+| CLI | `check`, `bundle`, `verify`, `serve`, `mcp-proxy`, `intercept`; run as `python -m agentcrash` |
 | Runtime | Python 3.11+, Windows PowerShell, `uv`-managed venv at `.venv` |
 | Model | None needed. The demo loop, `check`, and the test suite are offline |
 | Evidence | Trace file written by the host script (`run.jsonl` in the guide); verdict reports under `reports\` |
@@ -16,7 +16,7 @@
 | Demo scenario | Checkout example from `docs/setup.md` section 3: `timeout_after_commit` on `payments.charge`, then a blind retry |
 | Logs | Console output, `reports\*.verdict.json`, the trace file, and `agentcrash.db` if `serve` was used |
 | Proxy segment | Optional, section 3.1 |
-| Not built | `bundle`, `verify` |
+| Evidence segment | Optional, section 5.1 |
 | Escalation | Tech lead, then whoever owns the touched module (section 11) |
 
 ## 2. Setup (once per machine; rehearse twice before a demo)
@@ -31,7 +31,7 @@ uv pip install -e ".[dev]"
 .\.venv\Scripts\python -m pytest -q
 
 # 3. Confirm the CLI
-.\.venv\Scripts\python -m agentcrash --version      # agentcrash 0.4.0
+.\.venv\Scripts\python -m agentcrash --version      # agentcrash 0.5.0
 ```
 
 No key or token is required. Use `.\.venv\Scripts\python -m agentcrash ...` for every
@@ -132,18 +132,34 @@ python -m agentcrash check --trace run.jsonl --invariant required_step:charge --
 
 Built-in invariant ids: `duplicate_mutating_effect`, `fresh_write_only`,
 `no_lost_update`, `required_step:<name>`, `tool_succeeded:<tool>`,
-`exactly_once:<tool>[,key=<pointer>]`.
+`exactly_once:<tool>[,key=<pointer>]`, `bounded_retries:<tool>,n=<N>`,
+`no_action_after_untrusted:<tool>[,...][,confirm=<name>]`.
 
 ## 5. HTTP interceptor
+
 ```powershell
-uv pip install -e ".[http]"
 python -m agentcrash intercept --rules rules.yaml --trace-out http.jsonl -- python my_agent.py
 python -m agentcrash check --trace http.jsonl --verify-chain --invariant exactly_once:payments.charge
 ```
-`intercept` patches `httpx2` sync and async transports in a Python child. It
-writes one run and records `run_end` when the child exits. Without `--rules`,
-the tool name is `METHOD host/path-template` and the key is `Idempotency-Key`.
-Model API hosts are `opaque_http` events with no body.
+
+`intercept` patches `httpx2`, `httpx` and `requests` in the Python processes the
+command starts. Without `--rules`, the tool name is `METHOD host/path-template`
+and the key is `Idempotency-Key`. Model API hosts are `opaque_http` events with
+no body.
+
+### 5.1 CI output and evidence
+
+```powershell
+python -m agentcrash check --trace run.jsonl --invariant duplicate_mutating_effect `
+  --report-out verdict.json --junit-out junit.xml
+python -m agentcrash bundle --trace run.jsonl --report verdict.json --out evidence.zip
+python -m agentcrash verify evidence.zip
+```
+
+`verify` exits 0 when the bundle holds up, whatever the verdict, and 3 when it
+does not. To show it catching an edit, change any byte of `evidence.zip` and run
+it again.
+
 ## 6. Control plane (optional demo segment)
 
 ```powershell

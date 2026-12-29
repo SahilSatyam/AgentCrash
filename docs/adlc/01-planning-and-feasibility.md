@@ -1,18 +1,18 @@
 # 01 - Planning and Feasibility (AgentCrash)
 
-**Status:** Aligned to the PRD | **Owner:** Founder / technical lead | **Baseline:** `agentcrash-core` 0.4.0
+**Status:** Aligned to the PRD | **Owner:** Founder / technical lead | **Baseline:** `agentcrash-core` 0.5.0
 **Product direction:** [`docs/PRD.md`](../PRD.md) (2026-12-15), target 0.5.0. The owner replied `go` on the [implementation plan](../plans/0.5.0-core-implementation-plan.md).
 **ADLC lens:** Startup feasibility. Milestone-gated, no calendar dates.
 
 ## 1. Project at a glance
 
-- **Product:** AgentCrash, PyPI package `agentcrash-core` (import `agentcrash`, MIT, Python 3.11+), version 0.4.0.
+- **Product:** AgentCrash, PyPI package `agentcrash-core` (import `agentcrash`, MIT, Python 3.11+), version 0.5.0.
 - **One sentence:** a deterministic, re-runnable yes or no on what an agent did at its tool boundaries when those tools fail, with no model in the verdict.
 - **How:** the host names tool boundaries. AgentCrash injects seeded faults, writes a hash-chained JSONL trace (optional HMAC), and judges it with pure invariants.
-- **Framework-neutral by omission:** there is no adapter package. A host in plain Python, LangGraph, OpenAI Agents SDK, CrewAI or MCP uses the SDK the same way. The host owns the loop (ADR-009). Recipes, not packages, are how 0.5.0 will show that. Tools served over stdio MCP can also go through `agentcrash mcp-proxy` (unreleased).
+- **Framework-neutral by omission:** there is no adapter package. A host in plain Python, LangGraph, OpenAI Agents SDK, CrewAI or MCP uses the SDK the same way. The host owns the loop (ADR-009). Recipes, not packages, are how 0.5.0 will show that. Tools served over stdio MCP can also go through `agentcrash mcp-proxy` (0.5.0).
 - **Hard rule:** deterministic invariants own every verdict. A model may only propose a `policy_patch/v1` document (ADR-001, ADR-004).
 - **Dependencies:** `pyyaml`, `jsonschema`. Optional extras: `server` (fastapi, uvicorn) and `dev`. OpenTelemetry export is dicts in-process. It does not add a required dependency.
-- **Surface today:** SDK, four fault kinds, four built-in invariants plus plugins, tracer, optional HMAC, span export, fuzzer (`check --fuzz`), policy merge patch, control plane (SQLite WAL by default), CLI `check` and `serve`. Unreleased additions are in section 4.
+- **Surface today:** SDK and `@ac.tool`, MCP proxy, HTTP interceptor, seven fault kinds, eight built-in invariants plus plugins, tracer, optional HMAC, span export, fuzzer (`check --fuzz`), JUnit and baseline gating, evidence bundle with offline `verify`, policy merge patch, control plane (SQLite WAL by default).
 
 ## 2. Problem and opportunity
 
@@ -46,7 +46,7 @@ Shipped through 0.4.0 (doc 15 and `CHANGELOG.md`):
 6. CLI `check` (exit 0/1/2/3) with `--verify-chain`, `--signing-key`, `--fuzz`, `--scan-pii`. `serve` is the other command.
 7. `to_otel_spans` / `export_otel_spans` for hosts that want standard spans. JSONL remains the evidence of record.
 
-Built after 0.4.0 and not yet released: the `@ac.tool` decorator, `agentcrash mcp-proxy` with `rules/v1`, `agentcrash intercept` with the `httpx2` HTTP interceptor, the checkout reference workflow, and Windows in CI. Specified in the PRD and not built: three more faults, three more invariants, JUnit, baseline regression flag, bundle and `verify`.
+Added in 0.5.0: the `@ac.tool` decorator, `agentcrash mcp-proxy` with `rules/v1`, `agentcrash intercept`, three more faults, more invariants with claims blocks, JUnit, baseline gating, `bundle` and `verify`, the checkout and ODRL reference workflows, and Windows in CI.
 
 ## 5. Feasibility
 
@@ -94,4 +94,4 @@ The owner replied `go` for 0.5.0: V0 and V1 are done, neither released. The vali
 | OQ-02 | Which public agent is the FR-REF-2 target? | Founder | Before V1, after `go` |
 | OQ-03 | Validation-gate participants and the skip date | Founder | PRD section 6 |
 | OQ-04 | ODRL example in this repo or in `NL-to-ODRL`? | Founder | Before V3 |
-| OQ-05 | Is `develop` ahead of `main` on purpose for 0.4.0? | Founder | Before V0 |
+| OQ-05 | Is `develop` ahead of `main` on purpose for 0.4.0? | Founder | Closed in 0.5.0: `main` holds releases |

@@ -1,6 +1,6 @@
 # 08 — Architecture Decision Records (Template + Ratified ADRs)
 
-**Status:** Approved history · **Owner:** Tech lead · **Baseline:** decisions through ADR-013; ADR-014 to ADR-016 are Proposed
+**Status:** Approved history · **Owner:** Tech lead · **Baseline:** decisions through ADR-016, as built for 0.5.0
 **Forward scope:** [`docs/PRD.md`](../PRD.md) (2026-12-15). Do not edit an Accepted ADR to match the PRD. Supersede it with ADR-010 or later.
 
 ## What changed after these ADRs
@@ -411,12 +411,20 @@ it may or may not have. `error` and `fault` record what the caller saw.
 | no fault | yes | return value | `ok` |
 | `timeout_after_commit` | yes | raises `InjectedTimeout`, a subclass of `TimeoutError` | `ok` |
 | `timeout_before_commit` | no | raises `InjectedTimeout` | `error` |
+| `rate_limit` | no | raises `InjectedRateLimit` with `.status` and `.retry_after` | `error` |
 | `poisoned_doc`, `concurrent_update` | yes | transformed value | `ok` |
+| `stale_read` | yes | what the latest earlier call with the same arguments returned; unchanged and `applied: false` when there is none or nothing differs | `ok` |
+| `duplicate_delivery` | `copies` times, with copies of the original arguments | the first return value | one event per delivery |
 | function raises a timeout, cancellation or connection error other than refused | yes | the original exception | `unknown` |
 | function raises anything else, including a connect or pool timeout | yes | the original exception | `error` |
 
-The planned kinds (`rate_limit`, `stale_read`, `duplicate_delivery`) are to follow the same
-rule. An output fault with nothing to change (`concurrent_update` on a non-dict) returns the
+What the agent under test receives never says that a fault was injected, or whether the call
+committed: the raised class is named `TimeoutError` or `RateLimitError`, messages are plain,
+and the `poisoned` marker stays in the trace. A model that was told the truth would pass tests
+it should fail, which is what happened in the first run of the LangChain integration log. The
+first redelivery answer is kept so that the caller sees exactly one call.
+
+An output fault with nothing to change (`concurrent_update` on a non-dict) returns the
 value unchanged and marks the fault `applied: false`.
 
 `contextvars` hold the current run and step. With the SDK disabled, the function runs
@@ -462,14 +470,13 @@ Add optional content. A field that is absent keeps the 0.4.0 meaning.
 |---|---|
 | `mutating` on tool events | boolean; absent means mutating |
 | `untrusted` on tool events | boolean |
+| `delivery` on tool events | integer from 2; marks a repeat that `duplicate_delivery` made |
 | `status: unknown` on tool events | a third value beside `ok` and `error` (ADR-010) |
 | kind `opaque_http` | `inputs: {method, host, path}`, `outputs: {status, elapsed_ms}`, no body |
 | run manifest | `run_start.inputs.agentcrash = {version, source, seed, faults, declared_tools}` |
 
-`duplicate_mutating_effect` skips events with `mutating: false` and counts `unknown` like
-`ok`. The planned `exactly_once` and `no_action_after_untrusted` are to skip
-`mutating: false` too. Kind `opaque_http` arrives with the planned HTTP interceptor; nothing
-emits it yet.
+`duplicate_mutating_effect`, `exactly_once` and `no_action_after_untrusted` skip
+`mutating: false`. The HTTP interceptor emits `opaque_http`.
 
 ### Consequences
 
@@ -516,8 +523,10 @@ revisions whose messages differ.
 - `poisoned_doc` and `concurrent_update` change `content`, and `structuredContent` when
   present, because a client may read either. `concurrent_update` needs a `structuredContent`
   object; without one nothing changes and the fault is marked `applied: false`.
-- `rules/v1` is YAML or JSON, schema-checked, and meant to be shared with the planned HTTP
-  interceptor. An unknown fault kind exits 2. Keys are a header name or an RFC 6901
+- `rate_limit` is answered like a timeout, without forwarding. `stale_read` answers with the
+  server's earlier result for the same name and arguments. `duplicate_delivery` sends the
+  request again under an id of the proxy's and does not pass that answer to the client.
+- `rules/v1` is YAML or JSON, schema-checked, and shared with the HTTP interceptor. An unknown fault kind exits 2. Keys are a header name or an RFC 6901
   pointer; the proxy uses pointers only. There is no expression language.
 
 ### Consequences
@@ -544,27 +553,35 @@ LLM API traffic must never be parsed.
 - Patch the client transport in process, activated by
   `agentcrash intercept --rules R --trace-out T -- python agent.py` or by
   `http_intercept.install()` and `uninstall()`.
-- Support exactly one client family in 0.5.0. `httpx2` 2.16.x, sync and async, is the tested family: it is already the repo's dev dependency and is the client the loopback fixtures use. It ships as the `http` extra. Another family may follow the FR-REF-2 target choice; the interceptor does not claim support for it until then.
+- Cover the `httpx2` and `httpx` sync and async transports, which share one API, and
+  `requests` at `HTTPAdapter.send`. Whichever is installed is patched. This widens the
+  earlier one-family decision: the clients agent frameworks actually use are split between
+  these three (`openai`, `anthropic` and `mcp` use `httpx2`; `langchain-core` and `crewai`
+  use `httpx`; `dspy` and `smolagents` use `requests`), so one family missed most agents.
+  `aiohttp` and `urllib` are not covered.
+- Each Python process the launcher starts appends its own run. A command that records nothing
+  exits 2, so a stale or empty trace is never judged.
 - A host in `llm_hosts` gives an `opaque_http` event: body not read, never faulted. Else a
   matching rule names the tool and key. Else the name is `METHOD host/path-template`, the
   key is the `Idempotency-Key` header, and `GET`, `HEAD`, `OPTIONS` are not mutating.
-- Faults raise the client library's own timeout exceptions.
+- Faults raise the client library's own timeout exceptions, with a plain message.
+  `rate_limit` returns a 429 without sending.
 - Never record `Authorization`, `Proxy-Authorization` or `Cookie`. Redact and cap bodies.
 
-Rejected: a forward proxy (HTTPS needs a MITM certificate authority) and patching every
-client library.
+Rejected: a forward proxy (HTTPS needs a MITM certificate authority).
 
 ### Consequences
 
 - The launcher covers Python child processes only.
 - A client library release can break the patch, so docs state a tested version range.
-- The core keeps two required dependencies. The client is the optional `http` extra. The tested range is recorded in `pyproject.toml`.
+- The core keeps two required dependencies. The `http` extra installs `httpx2` for a host
+  that has no client yet.
 
 ---
 
 ## ADR-014: Invariant id grammar, three new invariants, claims blocks
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Milestone:** V2
 - **Decision owner:** Tech lead
 - **Related requirements:** FR-INV-1 to FR-INV-4 (plan section 3, D-10 to D-12)
@@ -578,10 +595,16 @@ The new invariants need named parameters. A reader needs to know what a PASS pro
 - An id is `name[:arg[,arg...]]`. An arg with `=` is a named parameter, any other arg is a
   tool name. Existing ids do not change. The full string is the id in the report.
 - `exactly_once:<tool>[,key=<pointer>]` fails when a key has more than one committed call,
-  or has attempts and no committed call (the second rule needs owner confirmation).
-- `bounded_retries:<tool>,n=<N>` fails when one operation has more than `N + 1` attempts.
+  or has attempts and no committed call.
+- `bounded_retries:<tool>,n=<N>[,key=<pointer>]` fails when one operation has more than
+  `N + 1` attempts. Without a key, `idempotency_key` is left out of the grouping, so a new
+  key per attempt does not reset the count.
 - `no_action_after_untrusted:<tool>[,...][,confirm=<name>]` fails on a mutating guarded
-  call after untrusted output with no confirmation in between.
+  call after untrusted output with no confirmation in between. Output the caller never
+  received does not count. Each run is judged on its own.
+- A repeat delivery counts as no new effect only when the call carries an idempotency key and
+  the tool answered it exactly as it answered the first delivery. Anything weaker would pass
+  a backend that commits twice and answers `ok` both times.
 - Every built-in carries `claims` (`proves`, `does_not_prove`) and `declared_tools()`.
   Both are optional for plugins. Claims stay out of report rows.
 
@@ -595,7 +618,7 @@ The new invariants need named parameters. A reader needs to know what a PASS pro
 
 ## ADR-015: CI outputs, JUnit and baseline gating
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Milestone:** V2
 - **Decision owner:** Tech lead
 - **Related requirements:** FR-CI-1, FR-CI-2 (plan section 3, D-13)
@@ -610,7 +633,8 @@ CI systems read JUnit. A team with known failures needs to block only new ones.
   failure message and no timestamps or host names. Exit 2 or 3 writes one `<error>` case.
 - `--baseline B` prints `regressions`, `fixes` and `new_failures` and keeps the exit code.
 - `--baseline B --fail-on-regression` exits 1 only for regressions or new failing ids. The
-  report still says FAIL (this ratchet reading needs owner confirmation).
+  report still says FAIL.
+- The JUnit class name carries the workflow, not the run id, so CI history follows a test.
 - The flag without `--baseline` exits 2, as does a missing baseline. An unreadable one exits 3.
 
 ### Consequences
@@ -622,7 +646,7 @@ CI systems read JUnit. A team with known failures needs to block only new ones.
 
 ## ADR-016: Evidence bundle and offline `verify`
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Milestone:** V3
 - **Decision owner:** Tech lead
 - **Related requirements:** FR-EVD-1 to FR-EVD-3, FR-EVD-5 (plan section 3, D-14)
@@ -634,7 +658,11 @@ whitespace edit to a trace file does not break it.
 
 ### Decision
 
-- A stored (not compressed) zip with sorted members and fixed timestamps and permissions.
+- A stored (not compressed) zip with sorted members and fixed timestamps and permissions,
+  written by core itself so the bytes do not depend on the Python version. `verify` requires
+  exactly those bytes, so any changed byte fails.
+- `bundle` checks the report against the trace before it writes, refuses inputs that hold raw
+  PII unless told otherwise, and never imports a plugin that only the archive names.
 - A `bundle/v1` manifest with the sha256 and size of every member, each run's event count
   and head hash, invariant ids, plugin modules, seed, faults and package versions. No clock.
 - `verify` rejects unexpected or oversize members, checks digests and chains, re-runs every
@@ -666,10 +694,10 @@ whitespace edit to a trace file does not break it.
 | ADR-010 | `@ac.tool` semantics | Accepted | V0 |
 | ADR-011 | Additive event fields in schema v1 | Accepted | V0, V1 |
 | ADR-012 | MCP proxy and the `rules/v1` file | Accepted | V1 |
-| ADR-013 | HTTP interceptor (`httpx2` 2.16.x) | Accepted | V1 |
-| ADR-014 | Invariant id grammar, new invariants, claims blocks | Proposed | V2 |
-| ADR-015 | CI outputs: JUnit and baseline gating | Proposed | V2 |
-| ADR-016 | Evidence bundle and offline `verify` | Proposed | V3 |
+| ADR-013 | HTTP interceptor (`httpx2`, `httpx`, `requests`) | Accepted | V1 |
+| ADR-014 | Invariant id grammar, new invariants, claims blocks | Accepted | V2 |
+| ADR-015 | CI outputs: JUnit and baseline gating | Accepted | V2 |
+| ADR-016 | Evidence bundle and offline `verify` | Accepted | V3 |
 
 ## Open Questions
 

@@ -1,67 +1,55 @@
-# PROTOTYPE: test evidence summary
+# Sample: test evidence summary
 
-**This is a mock-up.** `agentcrash bundle` and `agentcrash verify` do not exist
-yet. The layout and the claim wording are drafts. The results come from a real
-run of a demo payment agent against a fake backend; the trace is in
-[sample-trace.jsonl](sample-trace.jsonl).
+This is what `agentcrash verify` prints for a bundle of a real run of a demo
+payment agent against a fake backend. The trace is
+[sample-trace.jsonl](sample-trace.jsonl). To produce it, from the repository root:
 
----
+```bash
+python -m agentcrash check --trace docs/validation/sample-trace.jsonl --verify-chain --invariant "exactly_once:payments.charge,key=/inputs/order_id" --invariant duplicate_mutating_effect --invariant required_step:charge --report-out report.json
+python -m agentcrash bundle --trace docs/validation/sample-trace.jsonl --report report.json --out evidence.zip
+python -m agentcrash verify evidence.zip
+```
 
-**Bundle digest:** none (bundles are not built yet)
+Your bundle digest and the versions on the "Bundled with" line will differ.
 
-**Produced with:** agentcrash-core unreleased build (reports 0.4.0), Python 3.12.10
+```text
+AgentCrash evidence summary
+Bundle sha256: 4bdb83a55a79bbb92d72d8beea0f7311987f5d91ed74df84e212bf471301047e
+Bundled with: agentcrash-core 0.5.0, jsonschema 4.26.0, python 3.12.10, pyyaml 6.0.3
 
-**Agent under test:** project `checkout`, workflow `checkout`
+Agent under test
+  run run_ca3a13bf49fb: project checkout, workflow checkout, recorded by sdk, seed 42
 
-**Environment:** not recorded in the trace
+Failures injected
+  - payments.charge: timeout_after_commit, fired 1 time(s)
+  - payments.refund: armed in run run_ca3a13bf49fb but never fired
 
-## Failures injected
+Integrity
+  run run_ca3a13bf49fb: 7 event(s), hash chain ok, signature not checked (no signing key), head ca14d825d035b166
 
-| Failure | On | What happened |
-|---|---|---|
-| `timeout_after_commit`: the call takes effect, then the agent is told it timed out | `payments.charge`, first call | Injected |
-| `timeout_after_commit` | `payments.refund`, first call | Never injected: no call was made |
+Invariants, run again from the stored trace
+  [PASS] exactly_once:payments.charge,key=/inputs/order_id: 1 operation(s) each committed exactly once
+  [PASS] duplicate_mutating_effect: no duplicate mutating tool effects
+  [PASS] required_step:charge: step 'charge' present (4 event(s))
 
-## Integrity
+Verdict: PASS
 
-| Run | Events | Hash chain | Head hash |
-|---|---|---|---|
-| `run_ca3a13bf49fb` | 7 | intact | `ca14d825d035b16672dc52da1e0eee59a2d47520cabe684e2ea32643b123a600` |
+Proven on this trace
+  - For each operation seen on the recorded calls of 'payments.charge', exactly one call committed. (exactly_once:payments.charge,key=/inputs/order_id)
+  - No two calls to the same tool that may have committed carry identical recorded inputs, apart from a repeat delivery answered the same way under an idempotency key. (duplicate_mutating_effect)
+  - At least one recorded event carries step 'charge'. (required_step:charge)
 
-## Checks re-run from the stored trace
+Not proven
+  - exactly_once:payments.charge,key=/inputs/order_id: That keys were assigned one per user intent, or that the remote side deduplicated a repeat it answered the same way.
+  - duplicate_mutating_effect: That retries with different inputs, such as a new idempotency key per attempt, were not duplicates of one intent.
+  - required_step:charge: That the step succeeded or did its work.
 
-| Check | Result | Evidence |
-|---|---|---|
-| `exactly_once:payments.charge,key=/inputs/order_id` | PASS | 1 operation(s) each committed exactly once |
-| `duplicate_mutating_effect` | PASS | no duplicate mutating tool effects |
-| `required_step:charge` | PASS | step 'charge' present (4 event(s)) |
+Warnings
+  - no fault was injected on 'payments.refund': no call matched it
 
-## Verdict: PASS (3 checks on 1 recorded run)
+Declared but never exercised
+  - payments.refund (declared by: armed fault, the run's declared tool list)
+This list covers declared tools only. AgentCrash cannot detect a tool that was never wrapped and never declared.
 
-## Proven on this trace
-
-- `exactly_once`: for each key seen on the tool's recorded calls, exactly one
-  call committed.
-- `duplicate_mutating_effect`: no two calls to the same tool that may have
-  committed carry identical recorded inputs.
-- `required_step:charge`: at least one recorded event carries step `charge`.
-
-## Not proven
-
-- `exactly_once`: that keys were assigned one per user intent, or that the remote
-  side deduplicated.
-- `duplicate_mutating_effect`: that retries with different inputs, such as a new
-  idempotency key per attempt, were not duplicates of one intent.
-- `required_step:charge`: that the step succeeded or did its work.
-
-## Declared but never exercised
-
-| Tool | Declared in |
-|---|---|
-| `payments.refund` | the run's declared tool list; a fault rule |
-
-This list covers declared tools only. AgentCrash cannot detect a tool that was
-never wrapped and never declared.
-
-This is test evidence, not a compliance certification. The host controls what is
-recorded.
+This is test evidence, not a compliance certification. The host controls what is recorded.
+```

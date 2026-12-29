@@ -1,6 +1,6 @@
 # 11 - Security and compliance notes
 
-**Status:** Aligned to the PRD · **Owner:** Tech lead · **Baseline:** `agentcrash-core` 0.4.0, plus the unreleased MCP proxy (section 5.1)
+**Status:** Aligned to the PRD · **Owner:** Tech lead · **Baseline:** `agentcrash-core` 0.5.0
 **Product direction:** [`docs/PRD.md`](../PRD.md). This note is not a compliance certification, and 0.5.0 will not claim to be one.
 
 > Project-specific security requirements for AgentCrash. Protect keys, keep the blast radius to the host's
@@ -87,7 +87,15 @@ the exposed trace or report, and add the lesson to the runbook (doc 14).
   risk to avoid; core cannot prevent it.
 - `ledger.py` is a synthetic store test double and holds no real data.
 
-### 5.1 MCP proxy trust (unreleased)
+### 5.0 Interceptor, bundle and CI output (0.5.0)
+
+- **HTTP interceptor.** It runs inside the agent's process with the agent's permissions. It never records `Authorization`, `Proxy-Authorization` or `Cookie`, and never reads a model API body. Everything else it records is redacted by pattern, which can miss things.
+- **Bundle input.** `bundle` scans its inputs for email, card and token shapes and refuses them without `--allow-pii`. Scanner hits are printed masked.
+- **Opening a bundle.** `verify` treats the archive as hostile: it accepts only the known member names, only stored members no larger than the file, and only the exact bytes `bundle` writes. It never imports a module that the archive names. Text from a trace is stripped of control and direction characters before it is printed.
+- **What a bundle does not prove.** Digests catch damage and edits. Someone who rewrites a whole bundle is caught only by an outside record of its digest, such as a CI attestation.
+- **Agent-facing errors.** Injected failures do not say they were injected, so an agent cannot adapt to the test.
+
+### 5.1 MCP proxy trust
 
 - The proxy launches the command after `--` with your user permissions and
   environment. It does not sandbox the server or check what it does. Treat the

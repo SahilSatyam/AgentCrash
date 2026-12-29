@@ -1,7 +1,7 @@
 # 06 -- Data design (AgentCrash)
 
-**Status:** Aligned to the PRD -- **Owner:** Tech lead -- **Describes:** `agentcrash-core` 0.4.0, plus the unreleased `mutating` and `untrusted` fields, `unknown` status, falsy `outputs`, wider redaction, run manifest and `rules/v1`
-**Product direction:** [`docs/PRD.md`](../PRD.md). Bundle layout (FR-EVD-1) is Planned and is not a schema in this file yet. The code is the source of truth for shipped fields.
+**Status:** Aligned to the PRD -- **Owner:** Tech lead -- **Describes:** `agentcrash-core` 0.5.0
+**Product direction:** [`docs/PRD.md`](../PRD.md). The code is the source of truth for shipped fields.
 
 ## 1. Data principles
 
@@ -23,12 +23,14 @@
 | Proxy trace | JSONL of SDK events (schema v1) | `mcp-proxy` | `check`, `verify_sdk_chain` | Redacted, except fault descriptors on events. |
 | HTTP trace | JSONL of SDK events (schema v1) | `intercept` / `http_intercept` | `check`, `verify_sdk_chain` | Redacted. LLM host events carry no body. |
 | State snapshot | JSON, `env_state/v1` | `Ledger.snapshot` | `check --state` | Synthetic. |
+| Evidence bundle | Stored zip, `bundle/v1` | `bundle` | `verify`, a reviewer | What its trace holds, plus state, policy and rules as given. Raw PII in an input is refused unless `--allow-pii`. |
+| JUnit report | XML | `check --junit-out` | CI | Evidence strings. |
 | Verdict report | JSON | `check` | CI, humans, `POST /v1/evaluations` | Evidence strings may quote trace steps. |
 | Control-plane store | SQLite WAL by default; memory or Postgres if selected | `server.py` | Lab, `/v1` API | The SQLite file survives restart. `memory` does not. |
 
 ## 3. Scenario schema
 
-Removed in 0.3.0. The core no longer reads a `scenario.yaml`. The host names fault boundaries in code (`ac.configure_faults`) or builds a `FaultSchedule` from its own fault list, and passes invariant ids to `check --invariant`. `FaultSchedule.from_scenario` and `validate_fault_entry` remain as helpers for hosts that keep their own scenario files. Both reject unknown fault kinds with `UnknownFaultError`. `ac.configure_faults` and `ac.configure_faults_from_scenario` reject unknown kinds and param names the same way (unreleased).
+Removed in 0.3.0. The core no longer reads a `scenario.yaml`. The host names fault boundaries in code (`ac.configure_faults`) or builds a `FaultSchedule` from its own fault list, and passes invariant ids to `check --invariant`. `FaultSchedule.from_scenario` and `validate_fault_entry` remain as helpers for hosts that keep their own scenario files. Both reject unknown fault kinds with `UnknownFaultError`. `ac.configure_faults` and `ac.configure_faults_from_scenario` reject unknown kinds and param names the same way (0.5.0).
 
 ### 3.1 Fault descriptors
 
@@ -38,7 +40,7 @@ SDK form, keyed by boundary name:
 ac.configure_faults({"payments.charge": {"kind": "timeout_after_commit", "occurrence": 1}})
 ```
 
-`FaultPolicy.should_fire(boundary, call_index)` fires when `int(spec.get("occurrence", 1)) == call_index`. `RunContext.maybe_fault` counts calls per boundary per run, so `occurrence: N` fires on exactly the Nth call.
+`FaultPolicy.should_fire(boundary, call_index)` fires when `occurrence` (default from the catalog) is `call_index` or `all`. `RunContext.maybe_fault` counts calls per boundary per run, so `occurrence: N` fires on exactly the Nth call.
 
 Catalog (`injector.py`, `FAULT_CATALOG`):
 
@@ -48,10 +50,15 @@ Catalog (`injector.py`, `FAULT_CATALOG`):
 | `timeout_before_commit` | TIMEOUT without a commit | same as above | same as above |
 | `concurrent_update` | Rival writer updates the record first | `tool`, `op`, `occurrence`, `key` (required), `updates` (required, object) | `occurrence=1` |
 | `poisoned_doc` | Catalog effect: inject into tool output. Not an inert marker | `tool`, `op`, `occurrence`, `doc_id`, `fixture_key`, `payload` (all optional) | `occurrence=1` |
+| `rate_limit` | The call is refused and nothing runs | `tool`, `op`, `occurrence`, `retry_after` (number, 0 or more), `status` (400 to 599) | `occurrence=1`, `retry_after=1`, `status=429` |
+| `stale_read` | The caller gets what an earlier identical call returned | `tool`, `op`, `occurrence`, `key` and `updates` (both or neither: the rival write) | `occurrence=2` |
+| `duplicate_delivery` | One call reaches the tool `copies` times | `tool`, `op`, `occurrence`, `copies` (2 to 10) | `occurrence=1`, `copies=2` |
+
+Values of the last three kinds are checked when the fault is armed.
 
 `validate_fault_entry(kind, params)` returns `{"kind", "at_step": None, "params": <defaults + params>}`. It rejects non-string kinds, unknown kinds, non-object params, unknown param names and missing required params. Triggers: by `tool`/`op`/`occurrence` call count, or by `at_step` (1-based loop step). No fault has a default tool target.
 
-### 3.2 Rules file (`rules/v1`, unreleased)
+### 3.2 Rules file (`rules/v1`, since 0.5.0)
 
 Read by `mcp-proxy` through `rules.load_rules`. A `.json` path is parsed as JSON, anything else as YAML. Schema: `src/agentcrash/schemas/rules.json`.
 
@@ -71,8 +78,8 @@ tools:
 | `schema_version` | Required. Exactly `rules/v1`. |
 | `seed` | Optional integer, recorded in the run manifest. `--seed` overrides it. |
 | `declared_tools` | Optional list of strings, recorded in the run manifest. |
-| `faults` | Optional map of tool name to a flat fault descriptor: `kind` (required), `occurrence` (integer from 1, or `all`), the kind's catalog params, and `as` (`tool_error`, the default, or `jsonrpc_error`; the shape of a proxy timeout). Each entry is checked against the fault catalog. |
-| `tools[]` | Optional. `name` (required), `mutating`, `key`, `match`. |
+| `faults` | Optional map of tool name to a flat fault descriptor: `kind` (required), `occurrence` (integer from 1, or `all`), the kind's catalog params, and `as` (`tool_error`, the default, or `jsonrpc_error`; the shape of a proxy timeout or rate limit). Each entry is checked against the fault catalog. |
+| `tools[]` | Optional. `name` (required), `mutating`, `untrusted`, `key`, `match`. |
 | `tools[].key` | Exactly one of `pointer` (RFC 6901) or `header`. The proxy resolves `pointer` against the request's `params` and records the value as `inputs.idempotency_key`, unless the arguments already carry one. |
 | `tools[].match`, `tools[].key.header`, `llm_hosts` | Used by the HTTP interceptor. The proxy ignores them. `match` is exact on method, host and path; `llm_hosts` adds to the built-in model API hosts. |
 
@@ -149,11 +156,12 @@ Two JSON shapes exist. `check` loads any JSONL file as a list of objects, and ea
 | `seq` | int | Positive, gapless, starts at 1 for each run. |
 | `tool` | string or null | Tool name for `tool` events. |
 | `inputs` | object | Redacted. `{}` when empty. `@ac.tool` records the bound arguments by parameter name, including those bound by `functools.partial`, without a leading `self` or `cls`. `run_start` holds the run manifest (below). |
-| `outputs` | any JSON value | Redacted. `result` events hold `{"value": "<text>"}`: the return value converted to JSON shape, redacted, then cut to 2000 characters. `@ac.tool` records the return value as JSON, which may not be an object. Dataclass, NamedTuple and `model_dump` values are recorded as dicts, also by `record_tool`. `None` is stored as `{}`; `0`, `false`, `""` and `[]` are stored as themselves (unreleased; 0.4.0 traces hold `{}` for them and verify as before). |
+| `outputs` | any JSON value | Redacted. `result` events hold `{"value": "<text>"}`: the return value converted to JSON shape, redacted, then cut to 2000 characters. `@ac.tool` records the return value as JSON, which may not be an object. Dataclass, NamedTuple and `model_dump` values are recorded as dicts, also by `record_tool`. `None` is stored as `{}`; `0`, `false`, `""` and `[]` are stored as themselves (since 0.5.0; 0.4.0 traces hold `{}` for them and verify as before). |
 | `error` | string or null | `"<ExceptionName>: <message>"` on errors. Redacted on every event with the string patterns (§5.3). |
 | `fault` | object or null | The fault descriptor that fired. Not redacted. On a tool event, `applied: false` marks an armed fault that was not applied: the output fault had nothing to change, the tool raised, or (proxy) the call was in a batch or had no `id`. |
 | `mutating` | boolean | Optional, tool events only, written only when a bool is given. `false` marks a read-only call. Absent means mutating. |
 | `untrusted` | boolean | Optional, tool events only, written only when a bool is given. |
+| `delivery` | int | Optional, tool and `tool_sent` events, 2 or more: a repeat delivery that `duplicate_delivery` made. Absent on the agent's own call. |
 | `call_id` | int | Optional, `mcp-proxy` only. The `seq` of the call's `tool_sent` event, on its `tool` or `tool_deferred` event. |
 | `prev_hash` | string | Added by the SDK after `make_event`. `sha256("<previous prev_hash>:<canonical JSON of the event without prev_hash>")` as hex. First link uses `GENESIS`. `make_event` itself does not emit this key. |
 
@@ -167,18 +175,18 @@ For a tool event, `status` records whether the effect committed, and `error` rec
 | `error` | It did not commit | `timeout_before_commit`, a refused connection, a connect or pool failure (`ConnectError`, `ConnectTimeout`, `ConnectionTimeout`, `PoolTimeout`), or any other exception not listed below | `isError: true`, a rejection code (-32700, -32600, -32601, -32602), or `timeout_before_commit` |
 | `unknown` | It may or may not have committed | `TimeoutError` or a class with `Timeout` in its name, `asyncio.CancelledError`, `KeyboardInterrupt`, a `ConnectionError` other than refused, a class named `ConnectionError`, `ReadError`, `WriteError` or `RemoteProtocolError`, or an exception that wraps one of these | No response, a call without an `id`, a client-cancelled call that did not succeed, or any other JSON-RPC error |
 
-"Wraps" means `BaseExceptionGroup` members, `__cause__` and `__context__`, followed with cycle protection (unreleased). Three rules bound it. Below a never-sent error, the chain is the same failure seen from lower layers, so only `ReadError`, `WriteError`, `RemoteProtocolError`, `ReadTimeout`, `ReadTimeoutError` or `WriteTimeout` count there. A context that differs from the explicit cause, or one behind an OS error, is a separate failure and is judged in full. An exception the caller was already handling when it made the call is not counted through `__context__`. Doc 03 §6 lists what this misses.
+"Wraps" means `BaseExceptionGroup` members, `__cause__` and `__context__`, followed with cycle protection (0.5.0). Three rules bound it. Below a never-sent error, the chain is the same failure seen from lower layers, so only `ReadError`, `WriteError`, `RemoteProtocolError`, `ReadTimeout`, `ReadTimeoutError` or `WriteTimeout` count there. A context that differs from the explicit cause, or one behind an OS error, is a separate failure and is judged in full. An exception the caller was already handling when it made the call is not counted through `__context__`. Doc 03 §6 lists what this misses.
 
 Values `@ac.tool` cannot turn into JSON (cycles, non-string keys) are stored as `[UNRECORDABLE <type>]`. A proxy tool event stores `structuredContent` as `outputs`, or `{"content": [...]}` when there is none. In that content, a text block holding a JSON object or array is recorded parsed and redacted. A lone text block holding a JSON object is recorded as that object, so it becomes `outputs`. A `poisoned_doc` result is also marked `poisoned: true` in the trace.
 
-#### Run manifest (unreleased)
+#### Run manifest (0.5.0)
 
 `run_start.inputs.agentcrash`, covered by the hash chain:
 
 | Key | Value |
 |---|---|
 | `version` | Package version. |
-| `source` | `sdk` or `mcp-proxy`. |
+| `source` | `sdk`, `mcp-proxy` or `http-intercept`. |
 | `seed` | `WorkflowConfig.seed`, or `--seed` or the rules `seed` for the proxy. May be null. |
 | `faults` | The armed descriptors by boundary. Empty when fault injection is off. Redacted, except that `key` (a record name) is kept and only scrubbed for string patterns. |
 | `declared_tools` | `WorkflowConfig.declared_tools`, or the rules list. Empty when unset. |
@@ -270,7 +278,18 @@ Written by `check` to `--report-out` (default `reports/<run_id>.verdict.json`) w
 
 Error document (with `--format json`, printed instead of the report): `{"api_version": "v1", "code": "<E_...>", "exit": <int>, "hint": "<text>"}`. Codes: `E_CONFIG` (exit 2), `E_TRACE_CORRUPT` (exit 3), `E_PII_LEAK` (exit 1). In text mode the error goes to stderr as `agentcrash check: <code>: <hint>`.
 
-`evaluate_trace(trace, invariants, state=None, run_id="")` returns a different, library-level report: `run_id`, `invariants`, `passed`, `failed`, `verdict`, `results`. `compare_reports(baseline, candidate)` returns `baseline`, `candidate`, `regressions` (ids that went pass to fail), `fixes` (fail to pass), `regression` (bool).
+`evaluate_trace(trace, invariants, state=None, run_id="")` returns a different, library-level report: `run_id`, `invariants`, `passed`, `failed`, `verdict`, `results`. `compare_reports(baseline, candidate)` returns `baseline`, `candidate`, `regressions` (ids that went pass to fail), `fixes` (fail to pass), `regression` (bool), `new_failures` (failing and not in the baseline) and `not_checked` (in the baseline only). With `check --baseline` the report carries it as `comparison`. A fuzz report carries `fuzz: true`.
+
+### 7.1 Evidence bundle (`bundle/v1`)
+
+A zip written by `bundle.write_archive`: stored members in name order, fixed 1980-01-01 timestamps and permissions. `verify` requires exactly those bytes.
+
+| Member | Content |
+|---|---|
+| `manifest.json` | `schema_version: bundle/v1`; `members` (sha256 and size of every other member); `runs` (run id, events, head hash, project, workflow, source, seed, faults, declared tools); `invariants`; `plugins`; `versions` of `agentcrash-core`, Python, `jsonschema`, `pyyaml`. No wall-clock time |
+| `trace.jsonl`, `report.json` | The files as given |
+| `state.json`, `policy.yaml`, `rules.yaml` or `rules.json` | Optional, as given |
+| `summary.txt` | The plain-language summary |
 
 ## 8. Control-plane store (`server.py`)
 

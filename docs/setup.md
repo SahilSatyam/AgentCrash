@@ -16,8 +16,13 @@ macOS is untested.
 
 ## 2. Install
 
-The `@ac.tool` decorator and the `mcp-proxy` command used in section 3 are not in
-the 0.4.0 release on PyPI. Install from a source checkout:
+To use AgentCrash:
+
+```bash
+pip install agentcrash-core
+```
+
+To work on it, or to run the examples, use a source checkout:
 
 ```bash
 git clone https://github.com/SahilSatyam/AgentCrash.git
@@ -29,9 +34,6 @@ pytest -q && ruff check . && black --check .
 
 Activate the venv first, or call its Python by path
 (`.venv\Scripts\python.exe` on Windows, `.venv/bin/python` elsewhere).
-
-The released package (`pip install agentcrash-core`) has the manual SDK and
-`check`, without the decorator or the proxy.
 
 On Windows, Smart App Control or WDAC may block unsigned console-script
 launchers such as `.venv\Scripts\agentcrash.exe` (Code Integrity event 3077).
@@ -158,36 +160,44 @@ tools:
 The [checkout example](../examples/checkout/README.md#run-it-through-the-mcp-proxy)
 has a server and request files you can run without a client.
 
-## 4. HTTP interceptor (Python children)
-Install the optional client extra in the environment that runs the agent:
-```bash
-uv pip install -e ".[http]"
-```
-The interceptor patches `httpx2` sync and async transports. The launcher needs
-no agent code:
+## 4. HTTP interceptor
+
+For a Python agent that calls HTTP APIs with `httpx2`, `httpx` or `requests`,
+no agent code changes:
+
 ```bash
 python -m agentcrash intercept --rules rules.yaml --trace-out http.jsonl -- python my_agent.py
 ```
+
 `rules.yaml` maps requests to tool names and keys. A three-line tool rule is
 enough when the key is in the body:
+
 ```yaml
 schema_version: rules/v1
+faults:
+  payments.charge: {kind: timeout_after_commit, occurrence: 1}
 tools:
   - name: payments.charge
     match: {method: POST, host: pay.local, path: /v1/charges}
     key: {pointer: /body/order_id}
 ```
+
 Without a rules file, the tool name is `METHOD host/path-template`, the key is
 the `Idempotency-Key` header, and GET, HEAD and OPTIONS are not mutating. Model
 API hosts are recorded as `opaque_http` and their bodies are not read. Add more
 with `llm_hosts`.
-After the child exits, check the trace:
+
+After the command exits, check the trace:
+
 ```bash
 python -m agentcrash check --trace http.jsonl --verify-chain \
   --invariant exactly_once:payments.charge
 ```
-The launcher prepends a temporary `sitecustomize` and chain-imports an existing
-one. It covers Python children only. `--trace-out` is overwritten on each start.
+
+The command must start a Python that can import `agentcrash` and your HTTP
+client. If nothing records, it exits 2. Each Python process it starts adds a run
+to `--trace-out`, which is emptied first.
+
 ## 5. Useful extras
 
 ```bash
@@ -203,6 +213,13 @@ python -m agentcrash check --trace run.jsonl --invariant required_step:charge --
 # PII/secret guardrail over a trace (non-zero exit on hits)
 python -m agentcrash check --trace run.jsonl --invariant required_step:charge --scan-pii
 
+# JUnit for CI, and fail only on new or regressed invariants
+python -m agentcrash check --trace run.jsonl --invariant duplicate_mutating_effect --junit-out junit.xml --baseline baseline.json --fail-on-regression
+
+# Evidence a second person can re-check offline
+python -m agentcrash bundle --trace run.jsonl --report verdict.json --out evidence.zip
+python -m agentcrash verify evidence.zip
+
 # Control plane: Lab UI + /v1 API on loopback
 python -m agentcrash serve --port 8901
 ```
@@ -211,9 +228,11 @@ python -m agentcrash serve --port 8901
 
 | Symptom | Fix |
 |---|---|
-| `cannot import name 'InjectedTimeout'` | The installed package is the 0.4.0 release. Install from a source checkout (section 2) |
-| `unknown invariant '...'` | Built-ins are `duplicate_mutating_effect`, `fresh_write_only[:<tool>,...]`, `no_lost_update`, `required_step:<name>`, `tool_succeeded:<tool>`, `exactly_once:<tool>[,key=<pointer>]`; anything else needs `--plugin` |
-| `httpx2 is not installed` from `intercept` | Install the optional client: `uv pip install -e ".[http]"` |
+| `cannot import name 'InjectedTimeout'` | A release before 0.5.0 is installed. Run `pip install -U agentcrash-core` |
+| `unknown invariant '...'` | Built-ins are `duplicate_mutating_effect`, `fresh_write_only[:<tool>,...]`, `no_lost_update`, `required_step:<name>`, `tool_succeeded:<tool>`, `exactly_once:<tool>[,key=<pointer>]`, `bounded_retries:<tool>,n=<N>`, `no_action_after_untrusted:<tool>[,...]`; anything else needs `--plugin` |
+| `intercept` exits 2 with `nothing was recorded` | The command's Python lacks `agentcrash-core` or an HTTP client it supports, or the command is not Python. Use the full path of the venv's Python |
+| A stale read is marked not applied | `stale_read` copies an earlier identical call. It fires on the 2nd call by default and needs that call to differ |
+| `verify` exits 3 | The bundle was changed or rebuilt by hand, or a plugin now judges differently. The message names the member or invariant |
 | Fault never fires | Pass `fault_injection=True` and make the name in `configure_faults` match the `@ac.tool` name or the `maybe_fault` argument |
 | `required_step:charge` fails although the tool ran | Without an explicit step the step is named after the tool. Use `required_step:payments.charge`, or open `run.step("charge")` |
 | A call is missing from the trace | It ran outside a run, for example on a new plain thread or in `run_in_executor`. `ac.unrecorded_calls` counts these |

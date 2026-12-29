@@ -1,9 +1,9 @@
 # 04 — Glossary and Domain Model
 
-**Status:** Current for `agentcrash-core` 0.4.0, with **Planned** terms for the PRD · **Owner:** Founder (scope sign-off)
-**Product direction:** [`docs/PRD.md`](../PRD.md). Planned terms are not built.
+**Status:** Current for `agentcrash-core` 0.5.0 · **Owner:** Founder (scope sign-off)
+**Product direction:** [`docs/PRD.md`](../PRD.md).
 
-> ADLC lens: one shared vocabulary. Terms below use the names in `src/agentcrash/` unless the row says **Planned**.
+> ADLC lens: one shared vocabulary. Terms below use the names in `src/agentcrash/`.
 > Positioning sentence, used in every doc: deterministic proof on the tool path, no model in the verdict.
 > "Chaos engineering" is a technique and a search keyword, not the headline.
 
@@ -43,7 +43,7 @@ The core is domain-free (ADR-009), so every example uses neutral tools: `payment
 | 26 | `concurrent_update` | A rival writer lands first. Requires `key` and `updates`; a blind write loses the rival's fields. | Catalog kind; `validate_fault_entry` refuses it without both params. |
 | 27 | `poisoned_doc` | Fault whose catalog effect is injection into tool output. Not an inert marker. | Catalog kind. |
 | 28 | Trigger | The rule that decides when a fault fires. SDK: `occurrence` (Nth call of a boundary within a run). `FaultSchedule`: `tool` / `op` / `occurrence` (Nth matching call), or `at_step` (1-based loop step). Call-count triggers are preferred. | `FaultSchedule.fault_for_call`, `FaultPolicy.should_fire`. |
-| 29 | `FaultPolicy` / `FaultSchedule` | `FaultPolicy` is the SDK's boundary-to-descriptor map set by `configure_faults`. `FaultSchedule` is the declarative schedule that refuses unknown kinds (`UnknownFaultError`), as `configure_faults` does for unknown kinds and param names (unreleased). Distinct from a recovery Policy (term 40). | `sdk.FaultPolicy`, `injector.FaultSchedule`. |
+| 29 | `FaultPolicy` / `FaultSchedule` | `FaultPolicy` is the SDK's boundary-to-descriptor map set by `configure_faults`. `FaultSchedule` is the declarative schedule that refuses unknown kinds (`UnknownFaultError`), as `configure_faults` does for unknown kinds and param names (0.5.0). Distinct from a recovery Policy (term 40). | `sdk.FaultPolicy`, `injector.FaultSchedule`. |
 | 30 | Fault injection flag | `WorkflowConfig.fault_injection`. Faults fire only when it is true and the SDK is enabled. | Default `False`. |
 | 31 | Disabled mode | `AGENTCRASH_DISABLED=1` or `enabled=False`. Every SDK call is a no-op passthrough. | `AgentCrash._active()`. |
 | 32 | Export queue | Bounded in-memory buffer (`max_queue`, default 1000). Drops the oldest event when full and counts drops. Batches of 50 flush to `{endpoint}/v1/events`; failures are counted and never raised. | `sdk._Exporter`, `exporter.dropped`, `exporter.failed`. |
@@ -69,13 +69,13 @@ The core is domain-free (ADR-009), so every example uses neutral tools: `payment
 | 52 | Determinism rule (ACR001) | Deterministic modules import no `time`, `datetime` or `random`. Enforced by an AST test. | `tests/test_acr001.py`. |
 | 53 | Milestone | Historical gates M0–M3 are ADR-006. Forward gates are PRD milestones V0–V3. Do not schedule 0.5.0 work on M1–M3. | [`docs/PRD.md`](../PRD.md) section 7. |
 | 54 | Roadmap item (R1–R7) | Historical ids. Disposition is in doc 15 section 3. The PRD wins where they conflict. | Doc 15. |
-| 55 | Claims block | **Planned** (FR-INV-4). Two sentences on every built-in invariant: "Proves" and "Does not prove". | Not in the registry yet. |
-| 56 | Bundle | **Planned** (FR-EVD-1, FR-EVD-2). One archive `agentcrash bundle` writes and `agentcrash verify` re-checks. Test evidence, not a certification. | Not a CLI command yet. |
-| 57 | Declared but never exercised | **Planned** (FR-EVD-2, FR-EVD-5). Tools named in rules or invariants that have zero recorded calls. The tool cannot see a tool that was never wrapped and never declared. | Not emitted yet. |
-| 58 | `@ac.tool` | Decorator that records every call of a sync or async tool and simulates its armed fault (FR-INT-1). Newer than the 0.4.0 release, as are terms 59 to 67. | `AgentCrash.tool` in `sdk.py`. |
+| 55 | Claims block | Two sentences on every built-in invariant: what a PASS proves and what it does not. Optional for plugins. | `verifier.claims`. |
+| 56 | Bundle | One archive `agentcrash bundle` writes and `agentcrash verify` re-checks offline. Test evidence, not a certification. | `bundle.py`, `bundle/v1`. |
+| 57 | Declared but never exercised | Tools named in armed faults, invariant ids, rules or the declared tool list that have zero recorded calls. A tool that was never wrapped and never declared is invisible. | In the `verify` summary. |
+| 58 | `@ac.tool` | Decorator that records every call of a sync or async tool and simulates its armed fault (FR-INT-1). Added in 0.5.0, as are terms 55 to 76. | `AgentCrash.tool` in `sdk.py`. |
 | 59 | `InjectedTimeout` | The exception a decorated tool raises for `timeout_after_commit` and `timeout_before_commit`. A subclass of `TimeoutError`. | `agentcrash.InjectedTimeout`. |
 | 60 | `mutating` | Optional boolean on tool events. `false` marks a read-only call, which `duplicate_mutating_effect` and `exactly_once` skip. Absent means mutating. | `@ac.tool(..., mutating=False)`, `record_tool(..., mutating=False)`, `mutating: false` in a rules file. |
-| 61 | `untrusted` | Optional boolean on tool events that marks the output as untrusted. No built-in invariant reads it yet. | `@ac.tool(..., untrusted_output=True)`, `record_tool(..., untrusted=True)`. |
+| 61 | `untrusted` | Optional boolean on tool events that marks the output as untrusted. Read by `no_action_after_untrusted`. | `@ac.tool(..., untrusted_output=True)`, `record_tool(..., untrusted=True)`. |
 | 62 | Run manifest | What a run was armed with, stored in `run_start.inputs.agentcrash`: `version`, `source`, `seed`, `faults`, `declared_tools`. | `WorkflowConfig.declared_tools`. |
 | 63 | Rules file | A `rules/v1` YAML or JSON file read by the MCP proxy: faults, tool rules, declared tools and seed. Distinct from a Policy (term 40) and a `FaultPolicy` (term 29). | `rules.load_rules`, `schemas/rules.json`. |
 | 64 | MCP proxy | A process between an MCP client and a stdio MCP server. It records `tools/call` and injects faults. One proxy process is one run. | `agentcrash mcp-proxy`, `mcp_proxy.run_proxy`. |
@@ -85,6 +85,12 @@ The core is domain-free (ADR-009), so every example uses neutral tools: `payment
 | 68 | Tool status | Whether a tool's effect committed: `ok` (it did), `error` (it did not) or `unknown` (it may or may not have). `error` and `fault` on the event say what the caller saw. | `status` on `kind="tool"` events. |
 | 69 | Operation | One intended effect, as `exactly_once` sees it: the calls of a tool that share the value at the key pointer or, where that is missing, the same inputs. It must have exactly one committed call. | `exactly_once:payments.charge,key=/inputs/order_id`. |
 | 70 | Tool success | At least one call of a tool returned (`status: ok`, or envelope `outcome: success`). Attempting a tool is not success. | `tool_succeeded:<tool>`; compare `required_step:<name>`. |
+| 71 | `rate_limit` | A refused call: nothing runs, the caller sees a 429 and `retry_after`. | Catalog kind. |
+| 72 | `stale_read` | A read that returns what an earlier identical call returned. | Catalog kind. |
+| 73 | `duplicate_delivery` | One call reaching the tool more than once. | Catalog kind. |
+| 74 | Delivery | Which arrival of a call an event records. Absent or 1 is the agent's own call; 2 or more is a repeat the harness made. | `delivery` on tool events. |
+| 75 | Confirmation | A successful call of a named tool, or a step of that name ending without error, that clears untrusted output for `no_action_after_untrusted`. It does not show what was approved. | `confirm=<name>`. |
+| 76 | Baseline | An earlier `check` report that `--baseline` compares with. | `compare_reports`. |
 
 ## 2. Synonyms and ambiguous terms (do-not-use list)
 
@@ -97,7 +103,7 @@ The core is domain-free (ADR-009), so every example uses neutral tools: `payment
 | "Key" (bare) | Idempotency key vs API key | Opposite handling: one is kept in traces, the other is redacted. |
 | "Scenario" for new work | Workflow, fault, invariant | `scenario.yaml` runners were removed in 0.3.0. `TraceWriter` still has a `scenario` envelope field; treat it as a label. |
 | "Replay" / "diagnose" (as shipped commands) | Not in the product | Cut until a user asks. Not roadmap R6. |
-| "Tamper-proof" for the hash chain or for HMAC | Integrity signal, plus optional HMAC if you hold the key | Neither is third-party provenance. CI attestation is a planned recipe (FR-EVD-4), not a shipped signer. |
+| "Tamper-proof" for the hash chain or for HMAC | Integrity signal, plus optional HMAC if you hold the key | Neither is third-party provenance. A CI attestation of a bundle digest says which pipeline produced it. |
 | "Chaos engineering" as the headline | "Deterministic proof on the tool path" | The phrase stays as a technique and a PyPI keyword. |
 | "Compliance" / "certification" | Test evidence | 0.5.0 makes no compliance claim. |
 | "Passed" (of the agent) | Verdict PASS for the named invariants | A run passes only the invariants that were requested. |
@@ -193,5 +199,6 @@ The core has no replay command. That stays cut until a user asks.
 | M0 draft | 36 terms for the scenario-runner prototype | Group B |
 | 0.3.0 rewrite | 54 terms renamed to match code; removed-feature terms dropped (ADR-009); domain model rebuilt around SDK, events, verifiers, policy and control plane | Docs rewrite |
 | PRD alignment | Baseline called 0.4.0. HMAC, SQLite WAL, `poisoned_doc` effect, and Planned terms (claims block, bundle, `@ac.tool`) added. R1–R7 marked historical | Docs alignment to `docs/PRD.md` |
-| Unreleased | Terms 59 to 68 added for the decorator, event fields, run manifest, rules file, MCP proxy and tool status | Docs |
-| Unreleased | Terms 69 and 70 added for `exactly_once` and `tool_succeeded`; terms 29, 36, 37 and 60 updated | Docs |
+| 0.5.0 | Terms 59 to 68 added for the decorator, event fields, run manifest, rules file, MCP proxy and tool status | Docs |
+| 0.5.0 | Terms 69 and 70 added for `exactly_once` and `tool_succeeded`; terms 29, 36, 37 and 60 updated | Docs |
+| 0.5.0 | Terms 71 to 76 added for the new faults, redelivery, confirmation and baseline; 55 to 57 are now built | Docs |

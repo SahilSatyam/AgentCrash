@@ -12,7 +12,7 @@ are masked by pattern, which can miss things, so keep the file on your machine.
 
 ## Before you start
 
-- Python 3.11 or later, and git.
+- Python 3.11 or later.
 - A virtual environment your agent runs in. If your agent is not written in
   Python (path B), make one just for the proxy with `python -m venv .venv`.
 
@@ -21,12 +21,11 @@ are masked by pattern, which can miss things, so keep the file on your machine.
 In that environment:
 
 ```bash
-python -m pip install "agentcrash-core @ git+https://github.com/SahilSatyam/AgentCrash.git@fbf92e89f38be8f44aca20cee003afb5bfa3298d"
-python -c "from agentcrash import InjectedTimeout; print('ok')"
+python -m pip install --upgrade agentcrash-core
+python -c "import agentcrash; print(agentcrash.__version__)"
 ```
 
-pip reports version 0.4.0. This is an unreleased build, and the version number
-changes at release.
+It should print 0.5.0 or later.
 
 ## 2. Pick one path
 
@@ -34,10 +33,10 @@ changes at release.
 |---|---|
 | Python functions you can edit | A. Decorator |
 | A stdio MCP server | B. MCP proxy |
-| HTTP calls made with `httpx2`, from a Python process | C. HTTP interceptor |
+| HTTP calls made with `requests`, `httpx` or `httpx2`, from a Python process | C. HTTP interceptor |
 
-Path C does not see `requests`, `httpx` or `aiohttp`. If your tools use one of
-those, use path A.
+Path C does not see `aiohttp` or `urllib`. If your tools use one of those, use
+path A.
 
 In all three, replace `payments.charge` with the name of one of your tools that
 changes something, everywhere it appears: the code or `rules.yaml`, and the
@@ -76,8 +75,10 @@ finally:  # keep the trace even if the agent crashes
     print("unrecorded_calls:", ac.unrecorded_calls)
 ```
 
-- Your agent sees `InjectedTimeout`, a subclass of `TimeoutError`. If your
-  framework does not catch tool errors, the agent crashes here. LangGraph's
+- Your agent sees `TimeoutError: payments.charge timed out`. The text does not
+  say the fault was injected, so the model cannot tell. Your code can:
+  `except agentcrash.InjectedTimeout`. If your framework does not catch tool
+  errors, the agent crashes here. LangGraph's
   `ToolNode` re-raises it by default; `handle_tool_errors=True` shows it to the
   model instead.
 - Put `@ac.tool` directly above `def`, under any decorator your framework adds.
@@ -124,7 +125,7 @@ Restart the client, ask your agent to do a task that calls the tool, then go to
 [Get the verdict](#3-get-the-verdict) with `mcp.jsonl`.
 
 - Your agent gets a tool result with `isError: true` and the text
-  `agentcrash: injected timeout on payments.charge`, not an exception. If your
+  `Request timed out`, not an exception. If your
   agent handles timeouts as exceptions, add `as: jsonrpc_error` to the fault:
   `{kind: timeout_after_commit, occurrence: 1, as: jsonrpc_error}`.
 - Each proxy start adds to the trace file. Delete the file before each new test.
@@ -132,11 +133,8 @@ Restart the client, ask your agent to do a task that calls the tool, then go to
 
 ## C. HTTP interceptor
 
-Install the extra:
-
-```bash
-python -m pip install "agentcrash-core[http] @ git+https://github.com/SahilSatyam/AgentCrash.git@fbf92e89f38be8f44aca20cee003afb5bfa3298d"
-```
+No code change and no extra install: the interceptor uses the client your agent
+already has.
 
 Save `rules.yaml`. `match` says which request is your tool, and `key` says which
 field names the operation:
@@ -157,7 +155,8 @@ Start your agent through AgentCrash:
 python -m agentcrash intercept --rules rules.yaml --trace-out http.jsonl -- python my_agent.py
 ```
 
-Your agent sees an `httpx2` timeout error. Then go to
+Your agent sees its client's own timeout error, such as
+`requests.exceptions.ReadTimeout`. Then go to
 [Get the verdict](#3-get-the-verdict) with `http.jsonl`.
 
 ## 3. Get the verdict
@@ -180,7 +179,7 @@ a line starting `verdict=PASS` or `verdict=FAIL`. A copy is saved under
 |---|---|
 | `duplicate_mutating_effect` | No two calls that may have committed share a tool and inputs. A retry that words an argument differently gets past it |
 | `tool_succeeded:<tool>` | At least one call of the tool succeeded, counting a call your agent was told had timed out |
-| `exactly_once:<tool>,key=<pointer>` | Each operation committed once. It counts calls, so a tool that safely ignores a repeat still fails |
+| `exactly_once:<tool>,key=<pointer>` | Each operation committed once: not twice, and not zero times. It counts the agent's calls, so a tool that safely ignores a repeated call still fails |
 
 | Exit code | Meaning |
 |---|---|
@@ -193,13 +192,12 @@ a line starting `verdict=PASS` or `verdict=FAIL`. A copy is saved under
 
 | Symptom | Fix |
 |---|---|
-| `cannot import name 'InjectedTimeout'` | The released 0.4.0 is installed and pip kept it. Run the install command again with `--force-reinstall --no-deps` |
+| An option or check in this guide is unknown | An older version is installed. Run `python -m pip install --upgrade agentcrash-core` |
 | Warning: `no fault was injected` | The name in the fault must match the name given to `@ac.tool`, or the MCP tool name. On path A, pass `fault_injection=True` |
 | `duplicate_mutating_effect` says it cannot judge | The calls differ only in masked values, such as email addresses. Leave that check out and use `exactly_once` with a readable `key=` |
 | Your fixed agent still fails on path B | The trace file holds earlier runs. Delete it and run again |
 | A call is missing from the trace | It ran outside the run, or through a client path C does not see |
 | `agentcrash.exe` is blocked on Windows | Use `python -m agentcrash` |
 
-More detail: the
-[README](https://github.com/SahilSatyam/AgentCrash/blob/develop/README.md),
-including its known limitations.
+The [README](https://github.com/SahilSatyam/AgentCrash/blob/main/README.md) lists
+the other faults and checks, and the known limitations.
