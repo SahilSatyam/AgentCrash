@@ -191,7 +191,7 @@ trace outside the team.
 | Export seems lost | Bounded drop-oldest queue, or dead `endpoint` (best-effort flush, never raises) | Raise `max_queue`; check the `endpoint` URL and that `serve` is running |
 | Port already in use | Another `serve` is running | `python -m agentcrash serve --port <other>` |
 | `pytest` reports failures | Local edit, or a stale checkout | `git status`; `git diff`; rerun on a clean tree |
-| `duplicate_mutating_effect` fails on calls with different arguments | An argument name containing `key` or `secret`, or ending in `password`, `passwd`, `token`, `authorization` or `cookie`, is masked | Rename the argument, for example to `record_id` |
+| `duplicate_mutating_effect` cannot judge calls (exit 3) | Their arguments differ only in masked values: an email address, a card number, or an argument whose name contains `key` or `secret`, or ends in `password`, `passwd`, `token`, `authorization` or `cookie` | Use `exactly_once` with `key=` on a readable argument, or rename the argument, for example to `record_id` |
 | `fresh_write_only cannot judge write(s) at ...` (exit 3) | A write has outputs that are not an object, or its outcome is `unknown` | Return an object from the write, or fix the failure that left the outcome unknown |
 | `agentcrash mcp-proxy: E_CONFIG: ...` (exit 2) | Bad rules file, no command after `--`, server not launchable, or trace not writable | Read the message; use a full path for the server program |
 | Proxy trace has no `run_end` | The client killed the proxy | Nothing to fix for `check`; the lines written so far verify |

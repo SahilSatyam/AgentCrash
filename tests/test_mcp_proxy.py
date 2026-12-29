@@ -304,12 +304,16 @@ def test_injected_timeout_seen_by_client_and_traced(tmp_path, start):
     assert [e["kind"] for e in events] == [
         "run_start",
         "fault",
+        "tool_sent",
         "step_start",
         "tool",
         "step_end",
         "run_end",
     ]
+    sent = events[2]
+    assert (sent["tool"], sent["step"], sent["inputs"]["tool"]) == (None, None, "payments.charge")
     (event,) = _tool_events(tmp_path)
+    assert event["call_id"] == sent["seq"]
     assert (event["tool"], event["step"], event["status"]) == (
         "payments.charge",
         "payments.charge",
@@ -477,6 +481,9 @@ def test_input_required_is_forwarded_not_recorded(tmp_path, start):
 
     (event,) = _tool_events(tmp_path)
     assert event["outputs"] == {"content": [{"type": "text", "text": "done"}]}
+    # The first call ended with no effect, so it is not an unanswered call.
+    for invariant in (DuplicateMutatingEffect(), ExactlyOnce("a")):
+        assert invariant.check(_events(tmp_path), {}).passed, invariant.id
 
 
 def test_poisoned_doc_replaces_or_appends_the_first_text_block(tmp_path, start):
@@ -596,6 +603,7 @@ def test_proxy_trace_chain_verifies_and_check_gives_verdict(tmp_path, start):
     charge = ("payments.charge", {"order_id": "o-1", "amount_cents": 4200})
     status = ("payments.status", {"order_id": "o-1"})
     for calls, exit_code in (([charge, charge], 1), ([charge, status], 0)):
+        (tmp_path / "trace.jsonl").unlink(missing_ok=True)  # the proxy appends
         client = start(_proxy(tmp_path, _checkout(tmp_path), *options))
         for request_id, (name, arguments) in enumerate(calls, start=1):
             client.ask(_call(request_id, name, arguments))
@@ -641,7 +649,6 @@ def test_client_code_unchanged(tmp_path, start):
 
 
 def test_exit_code_matches_server(tmp_path, start):
-    (tmp_path / "trace.jsonl").write_text("stale\n", encoding="utf-8")
     client = start(_proxy(tmp_path, _script(tmp_path, EXITS_7_ON_EOF)))
     assert client.finish() == (7, [])
     assert [e["kind"] for e in _events(tmp_path)] == ["run_start", "run_end"]

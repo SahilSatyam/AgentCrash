@@ -13,6 +13,8 @@ import random
 from collections.abc import Callable
 from typing import Any, Protocol
 
+from agentcrash.verifiers import with_unanswered
+
 
 class Invariant(Protocol):
     """Structural contract for an invariant evaluator."""
@@ -31,6 +33,8 @@ def evaluate_trace(
     """Run invariants over one trace; returns a machine-readable report."""
     state = state or {}
     results = []
+    if isinstance(trace, list):  # host invariants see unanswered calls too
+        trace = with_unanswered(trace)
     for invariant in invariants:
         verdict = invariant.check(trace, state)
         results.append(verdict.to_dict() if hasattr(verdict, "to_dict") else dict(verdict))
@@ -43,6 +47,60 @@ def evaluate_trace(
         "verdict": "PASS" if passed == len(results) else "FAIL",
         "results": results,
     }
+
+
+def trace_warnings(trace: list[dict[str, Any]]) -> list[str]:
+    """What a verdict over an SDK trace does not show; empty for other traces.
+
+    Names each armed fault that never fired or was not applied, a trace with no
+    injected fault at all, a run that ended in an error, and a trace holding more
+    than one run.
+    """
+    events = [event for event in trace if "seq" in event and "kind" in event]
+    if not events:
+        return []
+    armed: set[str] = set()
+    fired: set[str] = set()
+    unapplied: set[str] = set()
+    crashed: set[str] = set()
+    for event in events:
+        kind, fault = event.get("kind"), event.get("fault")
+        if kind == "run_start":
+            inputs = event.get("inputs")
+            manifest = inputs.get("agentcrash") if isinstance(inputs, dict) else None
+            faults = manifest.get("faults") if isinstance(manifest, dict) else None
+            if isinstance(faults, dict):
+                armed.update(faults)
+        elif kind == "fault":
+            fired.add(str(event.get("step")))
+        elif kind == "tool" and isinstance(fault, dict) and fault.get("applied") is False:
+            unapplied.add(str(event.get("tool")))
+        elif kind == "run_end" and event.get("status") == "error":
+            crashed.add(str(event.get("error"))[:200])
+    warnings = [
+        f"warning: no fault was injected on {name!r}: no call matched it"
+        for name in sorted(armed - fired)
+    ]
+    if not fired and not armed:
+        warnings.append(
+            "warning: no fault was injected in this trace, so a PASS says nothing about "
+            "how the agent handles a failure"
+        )
+    warnings += [
+        f"warning: the fault on {name!r} was not applied to a call" for name in sorted(unapplied)
+    ]
+    warnings += [
+        f"warning: a run ended in an error ({error}); checks judge tool calls, not whether "
+        "the agent finished"
+        for error in sorted(crashed)
+    ]
+    runs = len({repr(event.get("run_id")) for event in events})
+    if runs > 1:
+        warnings.append(
+            f"note: this trace holds {runs} runs, judged together; delete the file before a "
+            "new test"
+        )
+    return warnings
 
 
 def compare_reports(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any]:

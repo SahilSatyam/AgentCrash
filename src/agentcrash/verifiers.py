@@ -31,6 +31,7 @@ from agentcrash._registry import (
     register_verifier,
     verifier_ids,
 )
+from agentcrash.events import TOOL_DEFERRED, TOOL_SENT
 
 __all__ = [
     "FreshWriteOnly",
@@ -56,7 +57,43 @@ def _events(trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for event in trace:
         if not isinstance(event, dict):
             raise VerifierError("trace contains a non-object event")
-    return trace
+    return with_unanswered(trace)
+
+
+def with_unanswered(trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``trace`` with each sent call that has no outcome read as an ``unknown`` tool call.
+
+    Returns ``trace`` itself when it holds no ``tool_sent`` event, and leaves
+    non-objects for the verifier to judge.
+    """
+    events = [event for event in trace if isinstance(event, dict)]
+    if not any(event.get("kind") == TOOL_SENT for event in events):
+        return trace
+    # ``repr`` keeps an unhashable value in a hand-edited trace from raising here.
+    settled = {
+        repr((event.get("run_id"), event.get("call_id")))
+        for event in events
+        if event.get("kind") in ("tool", TOOL_DEFERRED)
+    }
+    judged: list[Any] = []
+    for event in trace:
+        if (
+            isinstance(event, dict)
+            and event.get("kind") == TOOL_SENT
+            and repr((event.get("run_id"), event.get("seq"))) not in settled
+        ):
+            sent = event.get("inputs")
+            sent = sent if isinstance(sent, dict) else {}
+            event = {
+                **event,
+                "kind": "tool",
+                "tool": sent.get("tool"),
+                "step": sent.get("tool"),
+                "inputs": sent.get("arguments"),
+                "error": "NoResponse: no outcome was recorded",
+            }
+        judged.append(event)
+    return judged
 
 
 def _is_sdk_event(event: dict[str, Any]) -> bool:
@@ -259,6 +296,8 @@ def run_verifiers(
     :exc:`VerifierError` — neither is ever reported as a passing verdict.
     """
     results: list[dict[str, Any]] = []
+    if isinstance(trace, list):  # host invariants see unanswered calls too
+        trace = with_unanswered(trace)
     for invariant in invariants:
         invariant_id = invariant.get("id") if isinstance(invariant, dict) else invariant
         if not isinstance(invariant_id, str):

@@ -5,6 +5,10 @@ is relayed byte for byte unless a fault replaces a single ``tools/call`` request
 or response; batch arrays are never changed. The proxy is one recorded run: see
 :func:`run_proxy`.
 
+A call is written to the trace before it is forwarded (``tool_sent``), and the
+trace file is appended to, so neither a client that kills the proxy nor one that
+restarts it loses a call.
+
 A recorded status says whether the effect committed: ``ok``, ``error`` (it did
 not) or ``unknown`` (it may have).
 """
@@ -25,6 +29,7 @@ from typing import IO, Any
 
 from agentcrash._faultsim import InjectedTimeout, apply_output_fault
 from agentcrash._sink import JsonlSink
+from agentcrash.events import TOOL_DEFERRED, TOOL_SENT
 from agentcrash.invariants import resolve_pointer
 from agentcrash.rules import load_rules
 from agentcrash.sdk import AgentCrash, RunContext, WorkflowConfig, _warn
@@ -54,6 +59,7 @@ class _Call:
     mutating: bool | None
     fault: dict[str, Any] | None
     cancelled: bool = False  # the client gave up on it
+    call_id: int | None = None  # the ``seq`` of its ``tool_sent`` event
 
     @property
     def kind(self) -> str | None:
@@ -252,7 +258,9 @@ class _Recorder:
             self._record(call, {}, "unknown", "NoResponse: sent without an id, so none can come")
             return True, None
         if call.kind != "timeout_before_commit":
-            # Registered before the line is forwarded, so no response can beat it.
+            # Written and registered before the line is forwarded: no response can
+            # beat it, and the call survives a client that kills the proxy.
+            call.call_id = self._record_sent(call)
             self._pending.setdefault(key, []).append(call)
             return True, None
         self._answered.add(key)
@@ -334,6 +342,8 @@ class _Recorder:
         if isinstance(result, dict) and result.get("resultType") == "input_required":
             if call.cancelled:  # it ends here, and not in success
                 self._record(call, {}, "unknown", "Cancelled: while the server awaited input")
+            else:
+                self._record_deferred(call)
             return line  # no effect yet: the client answers and calls again
         reply = line
         if call.kind in ("poisoned_doc", "concurrent_update"):
@@ -359,17 +369,44 @@ class _Recorder:
         self._record(call, _outputs(result, call.kind == "poisoned_doc"), status, error)
         return reply
 
+    def _event(self, call: _Call, **fields: Any) -> int | None:
+        """Write one event about ``call``; its ``seq``, or None if it could not be written."""
+        try:
+            event = self._run._sdk._record(self._run, **fields)
+        except Exception as exc:  # noqa: BLE001 -- recording never breaks the relay
+            _warn(f"could not record tool {call.name!r}: {type(exc).__name__}")
+            return None
+        return event["seq"] if event else None
+
+    def _record_sent(self, call: _Call) -> int | None:
+        # The name goes in ``inputs``: an event with ``tool`` set would be counted as
+        # a second call by any verifier that reads tool names without reading ``kind``.
+        return self._event(
+            call,
+            kind=TOOL_SENT,
+            status="unknown",
+            inputs={"tool": call.name, "arguments": call.inputs},
+            mutating=call.mutating,
+        )
+
+    def _record_deferred(self, call: _Call) -> None:
+        self._event(call, kind=TOOL_DEFERRED, inputs={"tool": call.name}, call_id=call.call_id)
+
     def _record(self, call: _Call, outputs: Any, status: str, error: str | None) -> None:
         try:
-            with self._run.step(call.name) as step:
-                step.record_tool(
-                    call.name,
+            with self._run.step(call.name):
+                self._event(
+                    call,
+                    kind="tool",
+                    step=call.name,
+                    tool=call.name,
                     inputs=call.inputs,
                     outputs=outputs,
                     status=status,
                     error=redact(error),
                     fault=call.fault,
                     mutating=call.mutating,
+                    call_id=call.call_id,
                 )
         except Exception as exc:  # noqa: BLE001 -- recording never breaks the relay
             _warn(f"could not record tool {call.name!r}: {type(exc).__name__}")
@@ -500,7 +537,8 @@ def _record_relay(
 ) -> None:
     try:
         Path(trace_out).parent.mkdir(parents=True, exist_ok=True)
-        sink = JsonlSink(trace_out)
+        # Appended: a client that restarts the server mid-task must not lose calls.
+        sink = JsonlSink(trace_out, append=True)
     except OSError as exc:
         raise ProxyConfigError(f"cannot write trace {trace_out!r}: {exc}") from exc
     ac = AgentCrash(

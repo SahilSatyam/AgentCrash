@@ -22,6 +22,7 @@ from typing import Any
 import yaml
 
 from agentcrash import __version__
+from agentcrash.evaluate import trace_warnings
 from agentcrash.injector import FaultSchedule, UnknownFaultError
 from agentcrash.verifiers import (
     FreshWriteOnly,
@@ -184,11 +185,22 @@ def verify_trace_chain(
     events: list[dict[str, Any]],
     signing_key: str | bytes | None = None,
 ) -> dict[str, Any]:
-    """Verify the hash chain of an SDK trace or a ``TraceWriter`` file."""
+    """Verify the hash chain of an SDK trace or a ``TraceWriter`` file.
+
+    An SDK trace may hold several runs (``mcp-proxy`` appends one per start);
+    each run's chain is verified on its own.
+    """
     if all("seq" in event and "kind" in event for event in events):
         from agentcrash.sdk import verify_sdk_chain
 
-        return verify_sdk_chain(events, signing_key=signing_key)
+        runs: dict[str, list[dict[str, Any]]] = {}
+        for event in events:
+            runs.setdefault(repr(event.get("run_id")), []).append(event)
+        for run_events in runs.values():
+            chain = verify_sdk_chain(run_events, signing_key=signing_key)
+            if not chain["ok"]:
+                return chain
+        return {"ok": True, "first_bad": None, "reason": None, "events": len(events)}
     from agentcrash.tracer import verify_chain
 
     return verify_chain(str(trace_path), signing_key=signing_key)
@@ -327,6 +339,9 @@ def cmd_check(argv: list[str]) -> int:
         "run_id": run_id,
         "verdict": outcome["verdict"],
     }
+    warnings = trace_warnings(events)
+    if warnings:  # absent otherwise, so a clean report keeps its bytes
+        report["warnings"] = warnings
     report_out = args.report_out or str(Path("reports") / f"{run_id}.verdict.json")
     Path(report_out).parent.mkdir(parents=True, exist_ok=True)
     Path(report_out).write_text(
@@ -395,6 +410,8 @@ def cmd_check(argv: list[str]) -> int:
         mark = "PASS" if row["passed"] else "FAIL"
         verb = "satisfied" if row["passed"] else "violated!"
         emit(f"[{mark}] Invariant {row['id']} {verb} ({row['evidence']})")
+    for warning in warnings:
+        emit(warning)
     emit(f"verdict={report['verdict']} report={report_out}")
     if as_json:
         print(json.dumps(report, sort_keys=True, indent=2))
@@ -444,7 +461,7 @@ def cmd_mcp_proxy(argv: list[str]) -> int:
     parser.add_argument(
         "--trace-out",
         required=True,
-        help="JSONL trace to write; an existing file is overwritten",
+        help="JSONL trace; each proxy start appends a run, so delete it before a new test",
     )
     parser.add_argument(
         "--seed", type=int, help="seed recorded in the trace; overrides the rules file"

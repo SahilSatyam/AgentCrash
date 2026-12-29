@@ -151,7 +151,8 @@ tools:
 
 - The first command is what goes in the client's settings. Run `check` after the
   client session ends.
-- The proxy overwrites the `--trace-out` file each time it starts.
+- Each proxy start appends a run to the `--trace-out` file. Delete the file
+  before a new test.
 - Proxy steps are named after their tools.
 
 The [checkout example](../examples/checkout/README.md#run-it-through-the-mcp-proxy)
@@ -218,7 +219,9 @@ python -m agentcrash serve --port 8901
 | A call is missing from the trace | It ran outside a run, for example on a new plain thread or in `run_in_executor`. `ac.unrecorded_calls` counts these |
 | `fresh_write_only cannot judge write(s) at ...` (exit 3) | A write has outputs that are not an object, or its outcome is `unknown` |
 | SDK seems to do nothing | `AGENTCRASH_DISABLED=1` is set |
-| `duplicate_mutating_effect` fails on calls with different arguments | An argument name containing `key` or `secret`, or ending in `password`, `passwd`, `token`, `authorization` or `cookie`, is masked. Rename it, for example to `record_id` |
+| `duplicate_mutating_effect` cannot judge calls (exit 3) | Their arguments differ only in masked values: email addresses, card numbers, or an argument whose name contains `key` or `secret`, or ends in `password`, `passwd`, `token`, `authorization` or `cookie`. Use `exactly_once:<tool>,key=<pointer>` on a readable argument, or rename the argument, for example to `record_id` |
+| `check` warns that no fault was injected | The name in the fault does not match the tool, `fault_injection=True` is missing, or the tool was not called. The verdict tested nothing |
+| A fixed agent still fails through the proxy | The trace also holds earlier runs. Delete the file and run again |
 | `mcp-proxy: E_CONFIG: cannot launch server ...` | Put the server command after `--`; use its full path if the client does not find it |
 | `mcp-proxy` writes no trace | `AGENTCRASH_DISABLED=1` makes the proxy a plain relay |
 | Repeated reads through the proxy count as duplicates | Add `mutating: false` for that tool in the rules file |

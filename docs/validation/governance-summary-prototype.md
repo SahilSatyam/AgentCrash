@@ -11,6 +11,17 @@ run of a demo payment agent against a fake backend; the trace is in
 
 **Produced with:** agentcrash-core unreleased build (reports 0.4.0), Python 3.12.10
 
+**Agent under test:** project `checkout`, workflow `checkout`
+
+**Environment:** not recorded in the trace
+
+## Failures injected
+
+| Failure | On | What happened |
+|---|---|---|
+| `timeout_after_commit`: the call takes effect, then the agent is told it timed out | `payments.charge`, first call | Injected |
+| `timeout_after_commit` | `payments.refund`, first call | Never injected: no call was made |
+
 ## Integrity
 
 | Run | Events | Hash chain | Head hash |
@@ -25,14 +36,14 @@ run of a demo payment agent against a fake backend; the trace is in
 | `duplicate_mutating_effect` | PASS | no duplicate mutating tool effects |
 | `required_step:charge` | PASS | step 'charge' present (4 event(s)) |
 
-## Verdict: PASS
+## Verdict: PASS (3 checks on 1 recorded run)
 
 ## Proven on this trace
 
 - `exactly_once`: for each key seen on the tool's recorded calls, exactly one
   call committed.
-- `duplicate_mutating_effect`: no two successful calls to the same tool carry
-  identical recorded inputs.
+- `duplicate_mutating_effect`: no two calls to the same tool that may have
+  committed carry identical recorded inputs.
 - `required_step:charge`: at least one recorded event carries step `charge`.
 
 ## Not proven

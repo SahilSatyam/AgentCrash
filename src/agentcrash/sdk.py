@@ -931,6 +931,7 @@ class AgentCrash:
         fault: dict[str, Any] | None = None,
         mutating: bool | None = None,
         untrusted: bool | None = None,
+        call_id: int | None = None,
     ) -> dict[str, Any] | None:
         if not self._active():
             return None
@@ -947,6 +948,7 @@ class AgentCrash:
                 fault=fault,
                 mutating=mutating,
                 untrusted=untrusted,
+                call_id=call_id,
             )
             # Inside the lock, so file order is ``seq`` order.
             if self.sink is not None:
@@ -990,6 +992,7 @@ class AgentCrash:
         fault: dict[str, Any] | None,
         mutating: bool | None,
         untrusted: bool | None,
+        call_id: int | None,
     ) -> dict[str, Any]:
         """Build, chain and capture one event (caller holds ``self._lock``).
 
@@ -1022,6 +1025,8 @@ class AgentCrash:
             event["mutating"] = mutating
         if isinstance(untrusted, bool):
             event["untrusted"] = untrusted
+        if call_id is not None:  # pairs an outcome with its ``tool_sent`` event
+            event["call_id"] = call_id
         # No per-event validate_event(): make_event builds valid events by
         # construction (pinned by tests), and the server re-validates every
         # event on ingestion. This keeps the hot path cheap.

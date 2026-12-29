@@ -16,7 +16,7 @@ from typing import Any
 
 from agentcrash._registry import Verdict, VerifierError
 from agentcrash.tracer import REDACTED, REDACTED_CARD, REDACTED_EMAIL
-from agentcrash.verifiers import _events, _is_sdk_event, _step_label
+from agentcrash.verifiers import _events, _is_sdk_event, _step_label, with_unanswered
 
 #: What the recorder writes for a value it removed, so different values look alike.
 _MASKS = (REDACTED, REDACTED_EMAIL, REDACTED_CARD, "[UNRECORDABLE ")
@@ -72,7 +72,9 @@ class RequiredStep:
         if not isinstance(trace, list):
             raise VerifierError(f"trace must be a list of events, got {type(trace).__name__}")
         hits = [
-            event for event in trace if isinstance(event, dict) and event.get("step") == self.step
+            event
+            for event in with_unanswered(trace)
+            if isinstance(event, dict) and event.get("step") == self.step
         ]
         if hits:
             return Verdict(self.id, True, f"step {self.step!r} present ({len(hits)} event(s))")
@@ -129,9 +131,9 @@ class ExactlyOnce:
     (missing or null) is grouped by its inputs. Every status but ``error`` may have
     committed. A group fails with more than one such call, or with no ``ok`` call.
 
-    A group of several calls that would pass, but whose key or inputs hold a
-    redaction placeholder, raises :exc:`VerifierError`: they may be different
-    operations. So does a trace without SDK events.
+    A group of several calls whose key or inputs hold a redaction placeholder
+    raises :exc:`VerifierError`, unless another group already fails: they may be
+    different operations. So does a trace without SDK events.
     """
 
     DEFAULT_KEY = "/inputs/idempotency_key"
@@ -177,12 +179,12 @@ class ExactlyOnce:
             shown = ", ".join(f"{_step_label(call)} {call.get('status')}" for call in calls)
             name = group if len(group) <= 120 else group[:117] + "..."
             committed = sum(call.get("status") != "error" for call in calls)
-            if committed > 1:
+            if len(calls) > 1 and any(mask in group for mask in _MASKS):
+                unclear.append(shown)
+            elif committed > 1:
                 failures.append(f"{committed} calls may have committed for {name} ({shown})")
             elif not any(call.get("status") == "ok" for call in calls):
                 failures.append(f"no successful call for {name} ({shown})")
-            elif len(calls) > 1 and any(mask in group for mask in _MASKS):
-                unclear.append(shown)
         if failures:
             return Verdict(self.id, False, "; ".join(failures) + note)
         if unclear:
@@ -203,6 +205,10 @@ class DuplicateMutatingEffect:
     duplicate effect, regardless of domain. Events marked ``mutating: false``
     are read-only and skipped; an unmarked event counts as mutating. Traces
     without such repeated calls pass vacuously.
+
+    Repeated calls whose inputs hold a redaction placeholder raise
+    :exc:`VerifierError`, unless another pair is already a duplicate: the
+    removed values may have differed.
     """
 
     id = "duplicate_mutating_effect"
@@ -214,13 +220,10 @@ class DuplicateMutatingEffect:
 
     def check(self, trace: list[dict[str, Any]], state: dict[str, Any]) -> Verdict:
         del state
-        if not isinstance(trace, list):
-            raise VerifierError(f"trace must be a list of events, got {type(trace).__name__}")
         seen: dict[str, dict[str, Any]] = {}
         dupes: list[str] = []
-        for event in trace:
-            if not isinstance(event, dict):
-                raise VerifierError("trace contains a non-object event")
+        unclear: list[str] = []
+        for event in _events(trace):
             if event.get("kind") != "tool" or event.get("status") not in ("ok", "unknown"):
                 continue
             if event.get("mutating") is False:
@@ -231,7 +234,14 @@ class DuplicateMutatingEffect:
             key = _same_call_key({"tool": tool, "inputs": event.get("inputs")})
             first = seen.setdefault(key, event)
             if first is not event:
-                dupes.append(f"{tool} at steps {self._where(first)} and {self._where(event)}")
-        if not dupes:
-            return Verdict(self.id, True, "no duplicate mutating tool effects")
-        return Verdict(self.id, False, "duplicate effect(s): " + "; ".join(sorted(set(dupes))))
+                pair = f"{tool} at steps {self._where(first)} and {self._where(event)}"
+                (unclear if any(mask in key for mask in _MASKS) else dupes).append(pair)
+        if dupes:
+            return Verdict(self.id, False, "duplicate effect(s): " + "; ".join(sorted(set(dupes))))
+        if unclear:
+            raise VerifierError(
+                f"{self.id} cannot judge {'; '.join(sorted(set(unclear)))}: redacted values may "
+                "hide different operations; use exactly_once:<tool>,key=<json-pointer> with a "
+                "readable argument instead"
+            )
+        return Verdict(self.id, True, "no duplicate mutating tool effects")

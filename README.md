@@ -199,10 +199,16 @@ tools:
 - It records every `tools/call` and injects the faults in `--rules`. Without
   `--rules` it only records. Unless a fault fires, messages pass through
   unchanged.
+- It writes each call to the trace before forwarding it. A call that never gets
+  an answer, for example because the client gave up, is judged as `unknown`.
+- On an injected timeout the client gets a tool result with `isError: true`, not
+  an exception. Add `as: jsonrpc_error` to the fault to send JSON-RPC error
+  -32001 instead, which MCP SDKs raise.
 - It records calls sent in a batch or without an `id`, but injects no fault into
   them.
 - It speaks stdio only. Streamable HTTP is not supported.
-- The `--trace-out` file is overwritten each time the proxy starts.
+- Each start appends a run to the `--trace-out` file, so a client that restarts
+  the server mid-task loses nothing. Delete the file before a new test.
 - It launches the command you give it, with your permissions.
 - Use `tool_succeeded:payments.charge` to check that the call worked.
   `required_step:payments.charge` only shows that it was attempted.
@@ -267,8 +273,17 @@ comma: PowerShell splits them otherwise.
 and the evidence says so. A group fails when more than one call may have
 committed (`ok` or `unknown`), or when none succeeded. Calls marked
 `mutating=False` are skipped, and a tool that was never called passes: add
-`tool_succeeded` if it must run. It exits 3 on a trace without SDK events, and
-when redaction makes two different operations look alike.
+`tool_succeeded` if it must run. It exits 3 on a trace without SDK events.
+
+`exactly_once` and `duplicate_mutating_effect` also exit 3 when redaction makes
+repeated calls look alike, because the removed values may have differed. A tool
+that takes an email address is the usual case: use `exactly_once` with a `key`
+on a readable argument, and drop `duplicate_mutating_effect`.
+
+`check` prints a warning, and lists it under `warnings` in the report, when an
+armed fault never fired, no fault was injected at all, a run ended in an error,
+or the trace holds more than one run. A warning does not change the verdict or
+the exit code, so read them: a PASS without an injected fault tests nothing.
 
 ## What you get
 
@@ -287,10 +302,11 @@ when redaction makes two different operations look alike.
 
 - A tool argument whose name contains `key` (other than `idempotency_key`) or
   `secret`, or ends in `password`, `passwd`, `token`, `authorization` or
-  `cookie`, is masked in the trace. Calls that differ only in that argument look
-  identical, so `duplicate_mutating_effect` gives a false FAIL. With a parameter
-  named `key`, `put("order-1", "paid")` then `put("order-2", "paid")` is reported
-  as a duplicate. Name it `record_id` or similar.
+  `cookie`, is masked in the trace, as are email addresses and card numbers in
+  any value. Calls that differ only in such a value look identical, so
+  `duplicate_mutating_effect` cannot judge them (exit 3). With a parameter named
+  `key`, `put("order-1", "paid")` then `put("order-2", "paid")` is one example.
+  Name it `record_id` or similar.
 - `required_step:<name>` passes when the step or tool was only attempted, even if
   the tool never ran, for example under `timeout_before_commit`. Use
   `tool_succeeded:<tool>` for success.
@@ -305,7 +321,8 @@ when redaction makes two different operations look alike.
   and the trace does not report them. Check `ac.unrecorded_calls`.
 - An argument whose text form holds a memory address, such as an object with no
   `__repr__`, makes identical calls look different. A real duplicate can pass.
-- MCP proxy: if the client kills the proxy, the trace has no `run_end`.
+- MCP proxy: if the client kills the proxy, the trace has no `run_end`. Calls it
+  had forwarded are still there.
 - MCP proxy: on a call the server answers with `input_required`, faults other
   than `timeout_before_commit` do nothing.
 - MCP proxy: faults are not injected into batch members or calls without an `id`.

@@ -12,6 +12,12 @@ from typing import Any
 
 SCHEMA_VERSION = 1
 
+#: ``mcp-proxy`` writes this as it forwards a call, so a call whose outcome is never
+#: recorded is still in the trace. ``inputs`` holds ``{"tool": ..., "arguments": ...}``.
+TOOL_SENT = "tool_sent"
+#: The server asked for more input, so the sent call ended with no effect.
+TOOL_DEFERRED = "tool_deferred"
+
 REQUIRED_KEYS = (
     "schema_version",
     "event_id",

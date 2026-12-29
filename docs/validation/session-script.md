@@ -46,7 +46,8 @@ Check the tools are sandboxed. Then say:
 
 - **Start the timer** when they open the guide.
 - **Stop it** at the first `verdict=` line for a trace of their own agent. The
-  guide's placeholder demo does not count.
+  guide's placeholder demo does not count, and neither does a verdict printed
+  with `no fault was injected`.
 - At 15 minutes, note where they are, and let them continue.
 - If they are stuck for 5 minutes, give one hint and write it down.
 - Stop at 25 minutes if there is still no verdict.

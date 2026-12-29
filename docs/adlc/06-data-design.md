@@ -144,7 +144,7 @@ Two JSON shapes exist. `check` loads any JSONL file as a list of objects, and ea
 | `workflow` | string | Name passed to `ac.run(name)` or `@ac.workflow(name)`. |
 | `step` | string or null | Step name. For `fault` events, the boundary name. |
 | `parent_step` | string or null | Reserved. The SDK does not set it today. |
-| `kind` | string | SDK emits `run_start`, `run_end`, `step_start`, `step_end`, `tool`, `fault`, `result`. The HTTP interceptor also emits `opaque_http` for model API traffic. |
+| `kind` | string | SDK emits `run_start`, `run_end`, `step_start`, `step_end`, `tool`, `fault`, `result`. The HTTP interceptor also emits `opaque_http` for model API traffic. `mcp-proxy` also emits `tool_sent` as it forwards a call, with `tool` null and `inputs` `{"tool", "arguments"}`, and `tool_deferred` when the server asks for more input. A `tool_sent` with no `tool` or `tool_deferred` event of the same `call_id` is judged as an `unknown` tool call. |
 | `status` | string | `ok` (default) or `error`. Tool events can also be `unknown`. |
 | `seq` | int | Positive, gapless, starts at 1 for each run. |
 | `tool` | string or null | Tool name for `tool` events. |
@@ -154,6 +154,7 @@ Two JSON shapes exist. `check` loads any JSONL file as a list of objects, and ea
 | `fault` | object or null | The fault descriptor that fired. Not redacted. On a tool event, `applied: false` marks an armed fault that was not applied: the output fault had nothing to change, the tool raised, or (proxy) the call was in a batch or had no `id`. |
 | `mutating` | boolean | Optional, tool events only, written only when a bool is given. `false` marks a read-only call. Absent means mutating. |
 | `untrusted` | boolean | Optional, tool events only, written only when a bool is given. |
+| `call_id` | int | Optional, `mcp-proxy` only. The `seq` of the call's `tool_sent` event, on its `tool` or `tool_deferred` event. |
 | `prev_hash` | string | Added by the SDK after `make_event`. `sha256("<previous prev_hash>:<canonical JSON of the event without prev_hash>")` as hex. First link uses `GENESIS`. `make_event` itself does not emit this key. |
 
 Required keys checked by `validate_event`: `schema_version`, `event_id`, `run_id`, `project`, `workflow`, `step`, `kind`, `status`, `seq`. Also `schema_version == 1` and `seq` an int `>= 1`. `step` must be present but may be null. `mutating` and `untrusted` are extra keys, so the server accepts them without a change.

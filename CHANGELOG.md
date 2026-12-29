@@ -21,7 +21,9 @@ Not on PyPI yet. Use a source checkout.
 - `rules/v1` file (YAML or JSON): faults, per-tool `mutating` and key rules,
   `declared_tools` and `seed`. An unknown fault kind is refused.
 - `agentcrash mcp-proxy`: records a stdio MCP server's tool calls and injects
-  faults, with no change to host code.
+  faults, with no change to host code. It appends a run to the trace file at each
+  start and writes each call before forwarding it, so a client that restarts or
+  kills it loses no call.
 - `agentcrash intercept`: runs a Python child with `httpx2` sync and async
   transports patched. `http_intercept.install` / `uninstall` also work in
   process. Model API hosts become `opaque_http` events with no body read.
@@ -50,7 +52,18 @@ Not on PyPI yet. Use a source checkout.
   | `record` in a `concurrent_update` fault | Use `key` |
   | Your own extra entries in a fault descriptor | Keep them outside the descriptor |
 
+- `duplicate_mutating_effect` exits 3 (cannot judge) when the repeated calls
+  hold redacted values, such as an email address, because the removed values may
+  have differed. Before, it reported FAIL. `exactly_once` now does the same when
+  such calls committed twice. Use `exactly_once` with `key=` on a readable
+  argument.
+
 ### Changed
+
+- `check` prints warnings, and adds `warnings` to the report, when an armed fault
+  never fired, no fault was injected, a run ended in an error, or the trace holds
+  several runs. Verdicts and exit codes do not change.
+- `check --verify-chain` accepts a trace with several runs and verifies each.
 
 - `duplicate_mutating_effect` and `exactly_once` compare whole numbers by value,
   so a retry that sends `200.0` where the first call sent `200` is the same call.

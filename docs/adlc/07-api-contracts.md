@@ -138,7 +138,7 @@ usage: agentcrash mcp-proxy [--rules R] --trace-out T [--seed N] [--workflow W] 
 | Argument | Required | Default | Meaning |
 |---|---|---|---|
 | `--rules R` | no | none | `rules/v1` file, YAML or JSON (doc 06 section 3.2). Without it the proxy only records. |
-| `--trace-out T` | yes | none | JSONL trace to write. An existing file is overwritten. Parent directories are created. A relative path is relative to the directory the client starts the proxy in. |
+| `--trace-out T` | yes | none | JSONL trace to write. Each start appends one run to an existing file, so delete it before a new test. Parent directories are created. A relative path is relative to the directory the client starts the proxy in. |
 | `--seed N` | no | rules `seed` | Seed recorded in the run manifest. |
 | `--workflow W` | no | `mcp-proxy` | Workflow name in the trace. |
 | `-- <server command...>` | yes | none | The server program and its arguments. A bare program name is looked up in the absolute entries of `PATH` (with `PATHEXT` on Windows), never in the working directory. |
@@ -163,10 +163,11 @@ The synthesized timeout is a tool result by default:
 
 With `as: jsonrpc_error` on the fault it is `{"jsonrpc": "2.0", "id": 1, "error": {"code": -32001, "message": "agentcrash: injected timeout on payments.charge"}}`.
 
-A result with `resultType: input_required` is forwarded and not recorded. Only `timeout_before_commit` affects such a call. If the client had cancelled it, it is recorded as `unknown`.
+A result with `resultType: input_required` is forwarded and no tool event is recorded; a `tool_deferred` event closes the call. Only `timeout_before_commit` affects such a call. If the client had cancelled it, it is recorded as `unknown`.
 
 What else is recorded:
 
+- A `tool_sent` event is written before a call is forwarded. If no tool event follows, for example because the client killed the proxy, the call is judged as `unknown`.
 - A request that never gets a response is `unknown`.
 - A call the client cancelled (`notifications/cancelled`) is `ok` if a successful result still arrives, else `unknown`.
 - A `tools/call` without an `id` is recorded at once as `unknown` and forwarded.

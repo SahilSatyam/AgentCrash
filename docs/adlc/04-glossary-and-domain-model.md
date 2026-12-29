@@ -27,7 +27,7 @@ The core is domain-free (ADR-009), so every example uses neutral tools: `payment
 | 10 | Tool call | One recorded tool invocation inside a step, written by `step.record_tool(tool, inputs, outputs, status, error, fault)`. Emits an event with `kind="tool"`. | `record_tool("payments.charge", inputs={"order": "o-1"})`. |
 | 11 | Boundary | The named point where a fault may fire, passed to `run.maybe_fault(boundary)`. Usually the tool name. | `maybe_fault("payments.charge")`. |
 | 12 | Event | One SDK record under schema v1: `schema_version, event_id, run_id, project, workflow, step, parent_step, kind, status, seq, tool, inputs, outputs, error, fault`, plus `prev_hash` once captured. | `events.make_event`, `events.validate_event`. |
-| 13 | Event `kind` | What an event records: `run_start`, `step_start`, `tool`, `fault`, `result`, `step_end`, `run_end`. | `kind="tool"`. |
+| 13 | Event `kind` | What an event records: `run_start`, `step_start`, `tool`, `fault`, `result`, `step_end`, `run_end`. `mcp-proxy` also writes `tool_sent` and `tool_deferred`. | `kind="tool"`. |
 | 14 | `event_id` | Idempotency key for ingestion: `evt_<run_id>_<seq:04d>` in the SDK. The server dedupes on it. | `evt_run_ab12cd34ef56_0003`. |
 | 15 | `seq` | Positive integer ordering of events, assigned under a lock, starting at 1 for each run (one counter per `RunContext`). | `seq=3`. |
 | 16 | `prev_hash` | SDK hash-chain link: `sha256(prev_hash + ":" + canonical_json(event))`, starting at `GENESIS`. Detects accidental loss or reordering. Not third-party provenance. | `event["prev_hash"]`. |

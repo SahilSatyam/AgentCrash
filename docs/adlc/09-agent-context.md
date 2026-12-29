@@ -120,7 +120,7 @@ all tests to pass. Ruff and Black use line length 100 (`pyproject.toml`).
   --trace-out http.jsonl -- python my_agent.py
 ```
 
-`mcp-proxy` flags: `--rules`, `--trace-out` (required, overwritten), `--seed`,
+`mcp-proxy` flags: `--rules`, `--trace-out` (required, appended to), `--seed`,
 `--workflow`; the server command follows `--`. `intercept` takes the same flags
 plus `--project`; it installs `httpx2` interception in the child and needs the
 `http` extra. Doc 07 sections 2.3 and 2.4 have the exit codes.

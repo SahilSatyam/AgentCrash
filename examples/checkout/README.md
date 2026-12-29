@@ -113,7 +113,8 @@ place of `naive`. The verdict is PASS.
   `required_step:payments.charge`.
 - `mutating: false` keeps repeated `payments.status` reads from counting as a
   duplicate effect.
-- The proxy overwrites the `--trace-out` file each time it starts.
+- Each proxy start appends a run to the `--trace-out` file. Delete the file
+  before you repeat a variant.
 - It speaks stdio only and sees only the tools served over MCP.
 
 ## Fixtures for proxy and interceptor work
