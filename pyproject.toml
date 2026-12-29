@@ -1,7 +1,7 @@
 [project]
 name = "agentcrash-core"
-version = "0.3.0"
-description = "Chaos engineering for tool-using AI agents: deterministic fault injection, hash-chained traces, invariant verdicts, and policy replay."
+version = "0.5.0"
+description = "Deterministic proof on the tool path for AI agents: fault injection, hash-chained traces and invariant verdicts, with no model in the verdict."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
@@ -40,9 +40,14 @@ server = [
     "fastapi",
     "uvicorn",
 ]
+http = [
+    "httpx2>=2.16,<3",
+]
 dev = [
     "agentcrash-core[server]",
+    "httpx",
     "httpx2",
+    "requests",
     "pytest",
     "ruff",
     "black",

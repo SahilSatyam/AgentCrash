@@ -33,3 +33,4 @@ demo-evidence/
 
 # UI database (runtime data)
 agentcrash.db
+agentcrash.db-*

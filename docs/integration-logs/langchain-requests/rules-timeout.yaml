@@ -1,0 +1,7 @@
+schema_version: rules/v1
+faults:
+  payments.charge: {kind: timeout_after_commit, occurrence: 1}
+tools:
+  - name: payments.charge
+    match: {method: POST, host: 127.0.0.1, path: /v1/charges}
+    key: {pointer: /body/order_id}

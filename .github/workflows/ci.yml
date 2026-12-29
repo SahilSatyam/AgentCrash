@@ -4,12 +4,16 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   gates:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, windows-latest]
         python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
@@ -27,3 +31,78 @@ jobs:
         run: uv run --no-sync pytest -q
       - name: Determinism lint (ACR001)
         run: uv run --no-sync pytest tests/test_acr001.py -q
+      - name: "Reference workflow: checkout"
+        shell: bash
+        run: |
+          failed=0
+          for case in naive:1 fixed:0; do
+            variant="${case%:*}"
+            expected="${case#*:}"
+            echo "--- $variant (expected exit code $expected)"
+            uv run --no-sync python examples/checkout/agent.py \
+              --variant "$variant" --trace-out "traces/checkout-$variant.jsonl"
+            code=0
+            uv run --no-sync python -m agentcrash check \
+              --trace "traces/checkout-$variant.jsonl" --verify-chain \
+              --invariant duplicate_mutating_effect --invariant required_step:charge \
+              --report-out "reports/checkout-$variant.verdict.json" \
+              --junit-out "reports/checkout-$variant.junit.xml" || code=$?
+            echo "$variant: check exit code $code"
+            if [ "$code" -ne "$expected" ]; then
+              echo "unexpected exit code for $variant: got $code, expected $expected"
+              failed=1
+            fi
+          done
+          exit "$failed"
+      - name: The JUnit output parses
+        shell: bash
+        run: |
+          uv run --no-sync python - <<'EOF'
+          import xml.etree.ElementTree as ET
+          for variant, failures in (("naive", "1"), ("fixed", "0")):
+              suite = ET.parse(f"reports/checkout-{variant}.junit.xml").getroot().find("testsuite")
+              assert (suite.get("tests"), suite.get("failures")) == ("2", failures), variant
+              print(variant, "tests=2 failures=" + failures)
+          EOF
+
+  # The workflows below run against the built wheel, not the source tree.
+  wheel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+      - name: Build and install the wheel
+        run: |
+          uv build --wheel --out-dir dist
+          uv venv /tmp/wheel --python 3.12
+          uv pip install --python /tmp/wheel/bin/python dist/*.whl
+      - name: "Reference workflow: document to ODRL"
+        working-directory: examples/odrl_conversion
+        run: |
+          failed=0
+          for case in naive:1 fixed:0; do
+            variant="${case%:*}"
+            expected="${case#*:}"
+            echo "--- $variant (expected exit code $expected)"
+            /tmp/wheel/bin/python agent.py --variant "$variant" --trace-out "traces/$variant.jsonl"
+            code=0
+            /tmp/wheel/bin/python -m agentcrash check --trace "traces/$variant.jsonl" \
+              --verify-chain --plugin odrl_invariants --report-out "reports/$variant.json" \
+              --invariant odrl_policy_faithful --invariant odrl_validated_before_publish \
+              --invariant exactly_once:policy.publish \
+              --invariant no_action_after_untrusted:policy.publish,confirm=digest-check || code=$?
+            if [ "$code" -ne "$expected" ]; then
+              echo "unexpected exit code for $variant: got $code, expected $expected"
+              failed=1
+            fi
+          done
+          exit "$failed"
+      - name: Bundle and verify offline
+        working-directory: examples/odrl_conversion
+        run: |
+          /tmp/wheel/bin/python -m agentcrash bundle --trace traces/fixed.jsonl \
+            --report reports/fixed.json --plugin odrl_invariants --out evidence.zip
+          /tmp/wheel/bin/python -m agentcrash verify evidence.zip --plugin odrl_invariants

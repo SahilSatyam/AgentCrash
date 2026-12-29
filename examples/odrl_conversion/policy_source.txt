@@ -1,0 +1,8 @@
+Usage policy for the telemetry dataset.
+A rule is a line that starts with "permit:", "prohibit:" or "duty:".
+
+permit: use
+permit: reproduce
+prohibit: distribute
+prohibit: sell
+duty: delete

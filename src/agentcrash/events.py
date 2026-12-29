@@ -12,6 +12,12 @@ from typing import Any
 
 SCHEMA_VERSION = 1
 
+#: ``mcp-proxy`` writes this as it forwards a call, so a call whose outcome is never
+#: recorded is still in the trace. ``inputs`` holds ``{"tool": ..., "arguments": ...}``.
+TOOL_SENT = "tool_sent"
+#: The server asked for more input, so the sent call ended with no effect.
+TOOL_DEFERRED = "tool_deferred"
+
 REQUIRED_KEYS = (
     "schema_version",
     "event_id",
@@ -37,7 +43,7 @@ def make_event(
     seq: int,
     tool: str | None = None,
     inputs: dict[str, Any] | None = None,
-    outputs: dict[str, Any] | None = None,
+    outputs: Any = None,
     error: str | None = None,
     fault: dict[str, Any] | None = None,
     parent_step: str | None = None,
@@ -56,7 +62,8 @@ def make_event(
         "seq": seq,
         "tool": tool,
         "inputs": inputs or {},
-        "outputs": outputs or {},
+        # Only None means "no output": False, 0, "" and [] are answers in their own right.
+        "outputs": {} if outputs is None else outputs,
         "error": error,
         "fault": fault,
     }

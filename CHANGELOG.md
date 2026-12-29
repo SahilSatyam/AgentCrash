@@ -3,7 +3,191 @@
 All notable changes to `agentcrash-core`. Versions follow [SemVer](https://semver.org/);
 while the version is `0.x`, minor releases may break the API.
 
-## 0.3.0 — unreleased
+## 0.5.0
+
+Deterministic proof on the tool path: capture without code changes, a wider fault
+and invariant vocabulary, CI outputs and an evidence bundle.
+
+### Added
+
+- Faults `rate_limit`, `stale_read` and `duplicate_delivery`, in `@ac.tool`, the
+  MCP proxy and the HTTP interceptor. `agentcrash.InjectedRateLimit`, with
+  `.status` and `.retry_after`.
+- `delivery` field on the tool events of repeat deliveries. A repeat counts as no
+  new effect only when the call carries an idempotency key and got the first
+  delivery's answer.
+- Invariants `bounded_retries:<tool>,n=<N>[,key=<pointer>]` and
+  `no_action_after_untrusted:<tool>[,...][,confirm=<name>]`
+  (`agentcrash.BoundedRetries`, `agentcrash.NoActionAfterUntrusted`).
+- A claims block on every built-in invariant: what a PASS proves and what it does
+  not.
+- `check --junit-out`, `check --baseline` and `--fail-on-regression`.
+  `compare_reports` also returns `new_failures` and `not_checked`.
+- `agentcrash bundle` and `agentcrash verify`: one archive with the trace,
+  verdicts and their inputs, re-checked offline, with a plain-language summary
+  that lists declared tools that were never called.
+- `untrusted: true` on a tool rule in `rules/v1`.
+- Reference workflow `examples/odrl_conversion/` (document to ODRL, checked by
+  plugin invariants) and CI recipes in `examples/ci/`, including bundle
+  attestation.
+- `@ac.tool(name, mutating=None, untrusted_output=False)`: records every call of a
+  sync or async tool and simulates its armed fault. Generator functions are
+  refused with `TypeError`.
+- `agentcrash.InjectedTimeout`, a subclass of `TimeoutError`, raised by a decorated
+  tool when a timeout fault fires.
+- Optional `mutating` and `untrusted` fields on tool events. `record_tool` accepts
+  both.
+- Run manifest in `run_start.inputs.agentcrash`: `version`, `source`, `seed`,
+  `faults`, `declared_tools`. New `WorkflowConfig.declared_tools`.
+- `rules/v1` file (YAML or JSON): faults, per-tool `mutating` and key rules,
+  `declared_tools` and `seed`. An unknown fault kind is refused.
+- `agentcrash mcp-proxy`: records a stdio MCP server's tool calls and injects
+  faults, with no change to host code. It appends a run to the trace file at each
+  start and writes each call before forwarding it, so a client that restarts or
+  kills it loses no call.
+- `agentcrash intercept`: runs a Python child with the `httpx2` and `httpx` sync
+  and async transports and the `requests` adapters patched, whichever are
+  installed. `http_intercept.install` / `uninstall` also work in process. Model
+  API hosts become `opaque_http` events with no body read. Optional extra:
+  `agentcrash-core[http]` (`httpx2>=2.16,<3`).
+- Checkout reference workflow in `examples/checkout/`: the naive agent fails, the
+  fixed one passes. CI runs both.
+- Windows in the CI matrix, beside Ubuntu.
+- `tool_succeeded:<tool>` invariant (`agentcrash.ToolSucceeded`): passes only when
+  a call of the tool succeeded (`status: ok`, or `outcome: success` in a
+  `TraceWriter` file).
+- `exactly_once:<tool>[,key=<json-pointer>]` invariant (`agentcrash.ExactlyOnce`):
+  each operation on the tool has exactly one committed call. The key defaults to
+  `/inputs/idempotency_key`; calls without it are grouped by their inputs. It
+  needs SDK events.
+
+### Breaking
+
+- An injected failure no longer says it was injected. `@ac.tool` raises with the
+  class name `TimeoutError` or `RateLimitError` and a plain message, the HTTP
+  interceptor's timeouts read `timed out`, and the MCP proxy replies
+  `Request timed out`. A model that read the old text could learn that the call
+  had committed and pass a test it would otherwise fail. `except InjectedTimeout`
+  still works.
+- Under `poisoned_doc`, `@ac.tool` and the HTTP interceptor no longer add the
+  `poisoned` key to what the caller receives. The trace still records it.
+- `check --scan-pii` masks each hit (`bob...(13 characters)`) instead of printing
+  the email, card number or token into the log.
+- `configure_faults` and `configure_faults_from_scenario` raise
+  `injector.UnknownFaultError` for an unknown fault kind or param name. Before,
+  the fault was armed and did nothing, or the param was ignored. This applies
+  with `AGENTCRASH_DISABLED=1` too.
+
+  | Before | Now |
+  |---|---|
+  | A misspelled kind or param name | Fix the name (see `injector.FAULT_CATALOG`) |
+  | `record` in a `concurrent_update` fault | Use `key` |
+  | Your own extra entries in a fault descriptor | Keep them outside the descriptor |
+
+- `duplicate_mutating_effect` exits 3 (cannot judge) when the repeated calls
+  hold redacted values, such as an email address, because the removed values may
+  have differed. Before, it reported FAIL. `exactly_once` now does the same when
+  such calls committed twice. Use `exactly_once` with `key=` on a readable
+  argument.
+
+### Changed
+
+- `check` prints warnings, and adds `warnings` to the report, when an armed fault
+  never fired, no fault was injected, a run ended in an error, or the trace holds
+  several runs. Verdicts and exit codes do not change.
+- `check --verify-chain` accepts a trace with several runs and verifies each.
+
+- `duplicate_mutating_effect` and `exactly_once` compare whole numbers by value,
+  so a retry that sends `200.0` where the first call sent `200` is the same call.
+- The fault descriptor on `fault` and `tool` events is redacted like the run
+  manifest. Before, a fault `payload` was written to the trace as armed.
+- A tool result of `False`, `0`, `""` or `[]` is recorded as itself, not as `{}`.
+  `None` is still `{}`. `make_event` does the same with `outputs`.
+  `fresh_write_only` now exits 3 for a versioned write that returned one of
+  these and showed no conflict. Traces recorded earlier verify and judge as
+  before.
+- `@ac.tool` also records `unknown` when the exception wraps an unknown-outcome
+  one (exception group member, `__cause__` or `__context__`), and for a
+  client-library class named `ConnectionError`, `ReadError`, `WriteError` or
+  `RemoteProtocolError`. `ConnectError`, `ConnectTimeout`, `PoolTimeout` and a
+  refused connection stay `error`. An exception the caller was already handling
+  when it made the call is not counted.
+- `duplicate_mutating_effect` skips tool events marked `mutating: false`.
+  Unmarked events count as mutating, as before.
+- `run_start` now carries the run manifest, so its `inputs` is no longer empty.
+  Code that compares events or chain digests across versions will see a difference.
+- The CLI surface gained `bundle`, `verify`, `mcp-proxy` and `intercept`.
+- `check --scan-pii` prints the invariant results before it fails on a hit.
+- `check --plugin` also finds a module in the working directory when run through
+  the `agentcrash` script, as `python -m agentcrash` already did.
+- The fuzz report carries `api_version` and `fuzz: true`.
+- `intercept` empties the trace once, then each Python process the command starts
+  appends its own run. It exits 2 when nothing was recorded, and finds a bare
+  program name on `PATH` as `mcp-proxy` does.
+- `--version` only counts before `--`. Arguments after `--` belong to the server
+  command that `mcp-proxy` launches.
+- Tool events have three statuses: `ok`, `error` and `unknown` (the effect may or
+  may not have committed). `record_tool` accepts all three.
+  - `@ac.tool` records `unknown` for a host timeout, a cancellation, or a
+    connection error other than refused. Connect and pool timeouts stay `error`.
+  - `mcp-proxy` records `unknown` for a call with no response, a client-cancelled
+    call that did not succeed, and a JSON-RPC error that is not a rejection code
+    (-32700, -32600, -32601, -32602).
+- `duplicate_mutating_effect` counts `unknown` like `ok`, and its evidence says
+  `(outcome unknown)`. `verifiers.tool_results` includes `unknown` calls.
+- `fresh_write_only` raises `VerifierError` (exit 3) for a write whose outputs it
+  cannot judge: a non-empty output that is not an object, or no output from a
+  write with an unknown outcome. If any write already fails, the verdict is
+  FAIL.
+- Redaction also masks keys ending in `password`, `passwd`, `token`,
+  `authorization` or `cookie`. It scrubs string dict keys; keys that become equal
+  get `#2`, `#3`. The email pattern is bounded.
+- `error` is redacted on every event, including `run_end`, `step_end` and
+  `record_tool`.
+
+### Fixed
+
+- Dataclass, NamedTuple and `model_dump` values are recorded as dicts.
+- `@ac.tool` records a returned awaitable after it runs, not before.
+- `@ac.tool` records arguments bound by `functools.partial`.
+- With no explicit step open, a tool called inside another tool gets its own step.
+- `@ac.workflow` redacts its result by key name before turning it into text.
+- `mcp-proxy` records batch members, calls without an `id` (status `unknown`) and
+  messages that start with a BOM. It does not inject faults into batch members or
+  calls without an `id`: the call still counts, and its tool event marks an armed
+  fault `applied: false`.
+- `mcp-proxy` parses and redacts JSON held in text blocks. A lone text block
+  holding a JSON object is recorded as the outputs.
+- `fresh_write_only` crashed on a tool event whose outputs were not an object.
+- `sk_live_`, `sk_test_`, `pk_live_` and `pk_test_` keys were written to traces
+  unredacted. They and `rk_live_` keys are now redacted, and `scan_pii` flags
+  `rk_live_`.
+- The OpenTelemetry install hint named the wrong package and an `otel` extra that
+  does not exist.
+- The example agent in `examples/minimal_agent/` never fired its fault.
+
+## 0.4.0
+
+Production chaos platform: non-blocking async export with backpressure counters,
+durable control-plane storage (SQLite WAL default, PostgreSQL adapter), active
+`poisoned_doc` and `concurrent_update` faults with seeded replay, hardened PII
+redaction (Luhn + JWT/cloud tokens), HMAC-signed tamper-evident chains, optional
+OpenTelemetry span export, and a seeded fault-schedule fuzzer with shrinking
+(`agentcrash check --fuzz`).
+
+### Compatibility notes
+
+- `flush()` is best-effort: on send failure it preserves queued events, records
+  the failure, and returns early instead of stalling callers.
+- SDK signing covers the new chain digest; `TraceWriter` signing covers the
+  previous link. Each verifier matches its writer; `check --verify-chain` and
+  `--signing-key` dispatch on trace schema.
+- `simulate_trace_faults` treats `occurrence: "all"` as fire-always. `FaultPolicy`
+  and `FaultSchedule` understand `"all"` the same way.
+- No new required core dependencies. OpenTelemetry and PostgreSQL drivers stay
+  optional extras with lazy imports.
+
+## 0.3.0
 
 Chaos engineering for any agentic workflow: the core no longer ships domain code.
 

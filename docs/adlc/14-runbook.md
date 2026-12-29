@@ -1,22 +1,23 @@
 # 14 - Runbook (Demo and Operator Guide)
 
-**Status:** Revised for 0.3.0 · **Owner:** Tech lead (demo captain) · **Milestone:** M0 Baseline
-**Lens:** ADLC startup runbook: one page to prepare, one loop to demo, one table to
-survive surprises. No day-wise timeline; readiness is gated by rehearsal count.
+**Status:** Aligned to the PRD · **Owner:** Tech lead · **Baseline:** `agentcrash-core` 0.5.0
+**Lens:** One page to prepare, one loop to demo, one table to survive surprises. No day-wise timeline.
 
 ## 1. Service overview
 
 | Item | Value |
 |---|---|
-| Product | `agentcrash-core` 0.3.0 (import `agentcrash`), chaos engineering for tool-using agents |
-| CLI | `check` and `serve` only; run as `python -m agentcrash` |
+| Product | `agentcrash-core` 0.5.0 (import `agentcrash`). Deterministic proof on the tool path. Chaos injection is the technique, not the headline |
+| CLI | `check`, `bundle`, `verify`, `serve`, `mcp-proxy`, `intercept`; run as `python -m agentcrash` |
 | Runtime | Python 3.11+, Windows PowerShell, `uv`-managed venv at `.venv` |
 | Model | None needed. The demo loop, `check`, and the test suite are offline |
 | Evidence | Trace file written by the host script (`run.jsonl` in the guide); verdict reports under `reports\` |
-| Control plane | `python -m agentcrash serve` (Lab UI + `/v1` API), loopback only by default |
+| Control plane | `python -m agentcrash serve` (Lab UI + `/v1` API), loopback only by default. Store is SQLite WAL (`agentcrash.db`) unless `AGENTCRASH_STORAGE=memory` |
 | Demo scenario | Checkout example from `docs/setup.md` section 3: `timeout_after_commit` on `payments.charge`, then a blind retry |
-| Logs | Console output, `reports\*.verdict.json`, and the trace file |
-| Escalation | Tech lead (demo captain), then whoever owns the touched module (section 10) |
+| Logs | Console output, `reports\*.verdict.json`, the trace file, and `agentcrash.db` if `serve` was used |
+| Proxy segment | Optional, section 3.1 |
+| Evidence segment | Optional, section 5.1 |
+| Escalation | Tech lead, then whoever owns the touched module (section 11) |
 
 ## 2. Setup (once per machine; rehearse twice before a demo)
 
@@ -30,11 +31,11 @@ uv pip install -e ".[dev]"
 .\.venv\Scripts\python -m pytest -q
 
 # 3. Confirm the CLI
-.\.venv\Scripts\python -m agentcrash --version      # agentcrash 0.3.0
+.\.venv\Scripts\python -m agentcrash --version      # agentcrash 0.5.0
 ```
 
 No key or token is required. Use `.\.venv\Scripts\python -m agentcrash ...` for every
-command (see the Smart App Control note in section 7).
+command (see the Smart App Control note in section 8).
 
 ## 3. The demo loop (about 5 minutes)
 
@@ -84,6 +85,26 @@ Check the exit code right after `check` with `$LASTEXITCODE`. Here `python` mean
 Talking points: the final answer looks fine in both runs; the checker grades the path,
 not the answer. A passing verdict comes from deterministic invariants, never from a model.
 
+### 3.1 Proxy demo (optional)
+
+The same failure with no agent code: the proxy sits in front of the checkout MCP server,
+and two piped requests stand in for a naive client. Create `traces\rules.yaml` and
+`traces\naive.requests.jsonl` as shown in `examples/checkout/README.md`, then run from
+the repository root:
+
+```powershell
+Get-Content traces/naive.requests.jsonl | .\.venv\Scripts\python -m agentcrash mcp-proxy `
+  --rules traces/rules.yaml --trace-out traces/mcp-naive.jsonl -- `
+  .\.venv\Scripts\python examples/checkout/mcp_server.py
+.\.venv\Scripts\python -m agentcrash check --trace traces/mcp-naive.jsonl --verify-chain `
+  --invariant duplicate_mutating_effect --invariant required_step:payments.charge
+```
+
+The first reply is the injected timeout and the second reports a new charge, `ch_2`.
+`check` exits 1 with `duplicate_mutating_effect` violated. For the passing run, replace
+the second request with the `payments.status` call from the example README; `check`
+exits 0.
+
 ## 4. Interpret `check` output
 
 | Line or code | Meaning | Action |
@@ -110,9 +131,36 @@ python -m agentcrash check --trace run.jsonl --invariant required_step:charge --
 ```
 
 Built-in invariant ids: `duplicate_mutating_effect`, `fresh_write_only`,
-`no_lost_update`, `required_step:<name>`.
+`no_lost_update`, `required_step:<name>`, `tool_succeeded:<tool>`,
+`exactly_once:<tool>[,key=<pointer>]`, `bounded_retries:<tool>,n=<N>`,
+`no_action_after_untrusted:<tool>[,...][,confirm=<name>]`.
 
-## 5. Control plane (optional demo segment)
+## 5. HTTP interceptor
+
+```powershell
+python -m agentcrash intercept --rules rules.yaml --trace-out http.jsonl -- python my_agent.py
+python -m agentcrash check --trace http.jsonl --verify-chain --invariant exactly_once:payments.charge
+```
+
+`intercept` patches `httpx2`, `httpx` and `requests` in the Python processes the
+command starts. Without `--rules`, the tool name is `METHOD host/path-template`
+and the key is `Idempotency-Key`. Model API hosts are `opaque_http` events with
+no body.
+
+### 5.1 CI output and evidence
+
+```powershell
+python -m agentcrash check --trace run.jsonl --invariant duplicate_mutating_effect `
+  --report-out verdict.json --junit-out junit.xml
+python -m agentcrash bundle --trace run.jsonl --report verdict.json --out evidence.zip
+python -m agentcrash verify evidence.zip
+```
+
+`verify` exits 0 when the bundle holds up, whatever the verdict, and 3 when it
+does not. To show it catching an edit, change any byte of `evidence.zip` and run
+it again.
+
+## 6. Control plane (optional demo segment)
 
 ```powershell
 python -m agentcrash serve --port 8901
@@ -131,20 +179,20 @@ Retention: `POST /v1/admin/prune` with `project` and `keep_last_n` and/or
 `older_than_days`. Hosts feed events to `/v1/events` through the SDK `endpoint` setting;
 ingestion is idempotent on `event_id`.
 
-## 6. Collect evidence
+## 7. Collect evidence
 
 After any rehearsal or demo, keep for each run:
 
 1. The trace file (for example `run.jsonl`) and the matching `reports\run_<id>.verdict.json`.
 2. The exact commands and exit codes, copied from the console.
-3. For perf claims, `.\.venv\Scripts\python bench/run_overhead.py` output compared with
-   `docs/phase7-evidence/bench.json` (about 5.7% overhead, ~114 us per step, trace ~38 KB
-   for 100 steps).
+3. For perf claims, `.\.venv\Scripts\python bench/run_overhead.py` output from an idle machine,
+   compared with the measured figures in [doc 12](12-non-functional-requirements.md). The script
+   writes `bench/results/bench.json` unless you pass `--out`.
 
 Do not commit traces or `reports\`; both are gitignored. Run `--scan-pii` before sharing a
 trace outside the team.
 
-## 7. Troubleshooting
+## 8. Troubleshooting
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
@@ -159,9 +207,13 @@ trace outside the team.
 | Export seems lost | Bounded drop-oldest queue, or dead `endpoint` (best-effort flush, never raises) | Raise `max_queue`; check the `endpoint` URL and that `serve` is running |
 | Port already in use | Another `serve` is running | `python -m agentcrash serve --port <other>` |
 | `pytest` reports failures | Local edit, or a stale checkout | `git status`; `git diff`; rerun on a clean tree |
-| `duplicate_mutating_effect` fails after a fix | Retry still calls the mutating tool without status read or idempotency key | Read status first, or reuse one idempotency key per intent |
+| `duplicate_mutating_effect` cannot judge calls (exit 3) | Their arguments differ only in masked values: an email address, a card number, or an argument whose name contains `key` or `secret`, or ends in `password`, `passwd`, `token`, `authorization` or `cookie` | Use `exactly_once` with `key=` on a readable argument, or rename the argument, for example to `record_id` |
+| `fresh_write_only cannot judge write(s) at ...` (exit 3) | A write has outputs that are not an object, or its outcome is `unknown` | Return an object from the write, or fix the failure that left the outcome unknown |
+| `agentcrash mcp-proxy: E_CONFIG: ...` (exit 2) | Bad rules file, no command after `--`, server not launchable, or trace not writable | Read the message; use a full path for the server program |
+| Proxy trace has no `run_end` | The client killed the proxy | Nothing to fix for `check`; the lines written so far verify |
+| `duplicate_mutating_effect` fails after a fix | The retry still calls the mutating tool. Reusing one idempotency key does not change the verdict: two calls with identical inputs that committed, or may have (`unknown`), are recorded | Read status first and retry only if the effect is missing |
 
-## 8. Rollback (a change broke the demo or the suite)
+## 9. Rollback (a change broke the demo or the suite)
 
 ```powershell
 # 1. Freeze evidence: keep the broken trace and report
@@ -192,14 +244,14 @@ Data compatibility: events and policies are versioned (`v1`), so a code rollback
 the same schema version does not invalidate collected traces. Rolling back a release:
 re-tag the previous green commit and cut a patch release (doc 13, section 8).
 
-## 9. After the demo (15 minutes, demo captain owns it)
+## 10. After the demo (15 minutes, demo captain owns it)
 
 1. Archive `demo-evidence\` with the traces, reports, and the commands used.
 2. Record anything that surprised you as an issue with its trace attached.
 3. Confirm the next milestone gate in doc 13 and the roadmap items in doc 15. Demos move
    M-gates, never calendar days.
 
-## 10. Operator contacts and escalation
+## 11. Operator contacts and escalation
 
 | Role | Owns | Escalate when |
 |---|---|---|
@@ -208,7 +260,7 @@ re-tag the previous green commit and cut a patch release (doc 13, section 8).
 | Product lead | Story, scope | Scope question from the audience |
 
 Removed in 0.3.0 (ADR-009): the scenario runner, `diagnose` and `replay` commands, and
-the live-model demo. Host-supplied diagnose and replay return as roadmap item R6.
+the live-model demo. They are not coming back as core commands unless a user asks
+(PRD Appendix B).
 
-**Open Question (owner: tech lead):** hosted shareable demo versus local-only. Until
-decided, local-only is the supported path.
+**Supported path:** local-only. There is no hosted demo. A hosted service is a PRD non-goal.

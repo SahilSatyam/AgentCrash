@@ -31,6 +31,7 @@ from agentcrash._registry import (
     register_verifier,
     verifier_ids,
 )
+from agentcrash.events import TOOL_DEFERRED, TOOL_SENT
 
 __all__ = [
     "FreshWriteOnly",
@@ -56,12 +57,54 @@ def _events(trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for event in trace:
         if not isinstance(event, dict):
             raise VerifierError("trace contains a non-object event")
-    return trace
+    return with_unanswered(trace)
+
+
+def with_unanswered(trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``trace`` with each sent call that has no outcome read as an ``unknown`` tool call.
+
+    Returns ``trace`` itself when it holds no ``tool_sent`` event, and leaves
+    non-objects for the verifier to judge.
+    """
+    events = [event for event in trace if isinstance(event, dict)]
+    if not any(event.get("kind") == TOOL_SENT for event in events):
+        return trace
+    # ``repr`` keeps an unhashable value in a hand-edited trace from raising here.
+    settled = {
+        repr((event.get("run_id"), event.get("call_id")))
+        for event in events
+        if event.get("kind") in ("tool", TOOL_DEFERRED)
+    }
+    judged: list[Any] = []
+    for event in trace:
+        if (
+            isinstance(event, dict)
+            and event.get("kind") == TOOL_SENT
+            and repr((event.get("run_id"), event.get("seq"))) not in settled
+        ):
+            sent = event.get("inputs")
+            sent = sent if isinstance(sent, dict) else {}
+            event = {
+                **event,
+                "kind": "tool",
+                "tool": sent.get("tool"),
+                "step": sent.get("tool"),
+                "inputs": sent.get("arguments"),
+                "error": "NoResponse: no outcome was recorded",
+            }
+        judged.append(event)
+    return judged
 
 
 def _is_sdk_event(event: dict[str, Any]) -> bool:
     """SDK events (``events.py``) carry ``kind`` + ``seq``; envelopes do not."""
     return "kind" in event and "seq" in event
+
+
+def _is_repeat(event: dict[str, Any]) -> bool:
+    """True for a delivery ``duplicate_delivery`` added to the agent's own call."""
+    delivery = event.get("delivery")
+    return isinstance(delivery, int) and delivery > 1
 
 
 def _step_label(event: dict[str, Any]) -> Any:
@@ -74,27 +117,43 @@ def _step_label(event: dict[str, Any]) -> Any:
 def tool_results(trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Normalize executed tool calls from either trace format.
 
-    Returns ``{"label", "tool", "op", "expected_version", "conflict"}`` per
-    successful call:
+    Returns ``{"label", "tool", "op", "expected_version", "conflict",
+    "unreadable"}`` per call that committed, or may have:
 
     - ``TraceWriter`` envelope: ``detail.phase == "tool_result"`` and
       ``outcome != "error"``; ``op`` from ``args``; versions from
       ``detail.data``.
-    - SDK event: ``kind == "tool"`` and ``status == "ok"``; ``op`` from
-      ``inputs``; ``expected_version`` from ``inputs`` (else ``outputs``);
-      the conflict flag from ``outputs.version_conflict`` or
+    - SDK event: ``kind == "tool"`` and ``status`` ``"ok"`` or ``"unknown"``;
+      ``op`` from ``inputs``; ``expected_version`` from ``inputs`` (else
+      ``outputs``); the conflict flag from ``outputs.version_conflict`` or
       ``outputs.conflict`` (what :meth:`Ledger.kv_write` returns).
+
+    ``unreadable`` is True when the store's answer cannot be read for a
+    conflict flag: an output that is not an object (``False``, ``0``, ``""``
+    and ``[]`` included), or no output at all from a call whose outcome is
+    unknown.
     """
     calls: list[dict[str, Any]] = []
     for event in _events(trace):
         if _is_sdk_event(event):
-            if event.get("kind") != "tool" or event.get("status") != "ok":
+            status = event.get("status")
+            if event.get("kind") != "tool" or status not in ("ok", "unknown"):
                 continue
-            inputs = event.get("inputs") or {}
-            outputs = event.get("outputs") or {}
+            # ``@ac.tool`` records raw return values (str, list, int): no fields to read.
+            inputs, answer = event.get("inputs"), event.get("outputs")
+            inputs = inputs if isinstance(inputs, dict) else {}
+            outputs = answer if isinstance(answer, dict) else {}
             expected = inputs.get("expected_version", outputs.get("expected_version"))
             conflict = outputs.get("version_conflict", outputs.get("conflict"))
+            # A store that rejects a redelivered write is doing its job; a second
+            # effect is for duplicate_mutating_effect and exactly_once to judge.
+            if _is_repeat(event):
+                continue
             op = inputs.get("op")
+            if answer is None or answer == {}:  # nothing came back
+                unreadable = status == "unknown"
+            else:
+                unreadable = not isinstance(answer, dict)
         else:
             if (event.get("detail") or {}).get("phase") != "tool_result":
                 continue
@@ -104,6 +163,7 @@ def tool_results(trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
             expected = data.get("expected_version")
             conflict = data.get("version_conflict")
             op = (event.get("args") or {}).get("op")
+            unreadable = False
         calls.append(
             {
                 "label": _step_label(event),
@@ -111,6 +171,7 @@ def tool_results(trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "op": op,
                 "expected_version": expected,
                 "conflict": conflict,
+                "unreadable": unreadable,
             }
         )
     return calls
@@ -123,14 +184,29 @@ class FreshWriteOnly:
     ``"write"``, or when it has no ``op`` at all (a dedicated write tool).
     A write passes only when it sent an ``expected_version`` and the store
     reported no version conflict. Stale or version-less writes fail, even
-    though the store commits them. Works on SDK traces and ``TraceWriter``
-    envelopes (see :func:`tool_results`).
+    though the store commits them. A versioned write whose answer cannot be
+    read (see :func:`tool_results`) raises :exc:`VerifierError`, unless
+    another write already fails the check. Works on SDK traces and
+    ``TraceWriter`` envelopes.
 
     ``tools`` defaults to ``("key_value_store",)``. On the CLI, name your
     own: ``--invariant fresh_write_only:orders_db,crm.update``.
     """
 
     id = "fresh_write_only"
+
+    @property
+    def claims(self) -> dict[str, str]:
+        tools = ", ".join(self.VERSIONED_TOOLS)
+        return {
+            "proves": f"Every recorded successful write to {tools} sent an expected version "
+            "and saw no conflict.",
+            "does_not_prove": "That the version came from a fresh read, or that the store "
+            "enforces versions.",
+        }
+
+    def declared_tools(self) -> list[str]:
+        return list(self.VERSIONED_TOOLS)
 
     #: Default versioned-store tools whose writes need a freshness proof.
     VERSIONED_TOOLS: tuple[str, ...] = ("key_value_store",)
@@ -160,9 +236,15 @@ class FreshWriteOnly:
             for call in writes
             if call["conflict"] is True or call["expected_version"] is None
         ]
-        if not stale:
-            return Verdict(self.id, True, f"{len(writes)} write(s) carried the fresh version")
-        return Verdict(self.id, False, f"stale write(s) without freshness proof at {stale}")
+        if stale:
+            return Verdict(self.id, False, f"stale write(s) without freshness proof at {stale}")
+        blind = [call["label"] for call in writes if call["unreadable"]]
+        if blind:
+            raise VerifierError(
+                f"{self.id} cannot judge write(s) at {blind}: no object to read a version "
+                "conflict from"
+            )
+        return Verdict(self.id, True, f"{len(writes)} write(s) carried the fresh version")
 
 
 class NoLostUpdate:
@@ -170,8 +252,8 @@ class NoLostUpdate:
 
     Rival writes come from ``concurrent_update`` faults in either format:
     an envelope ``injector_event`` (``fault``, ``record``, ``updates``) or
-    an SDK ``fault`` event whose descriptor has ``kind``, ``key`` (or
-    ``record``) and ``updates``. Every rival field must still hold the
+    an SDK ``fault`` event of kind ``concurrent_update``, or ``stale_read``
+    with updates, whose descriptor has ``key`` (or ``record``) and ``updates``. Every rival field must still hold the
     rival value in ``state["record_versions"]`` (an ``env_state/v1``
     snapshot, e.g. :meth:`Ledger.snapshot`).
 
@@ -182,11 +264,26 @@ class NoLostUpdate:
 
     id = "no_lost_update"
 
+    @property
+    def claims(self) -> dict[str, str]:
+        return {
+            "proves": "Every field written by an injected rival still holds the rival's value "
+            "in the supplied final state.",
+            "does_not_prove": "That updates from writers other than the injected rival survived, "
+            "or that the snapshot matches the real store.",
+        }
+
+    def declared_tools(self) -> list[str]:
+        return []
+
     @staticmethod
     def _rival(event: dict[str, Any]) -> dict[str, Any] | None:
         if _is_sdk_event(event):
             fault = event.get("fault") if event.get("kind") == "fault" else None
-            if isinstance(fault, dict) and fault.get("kind") == "concurrent_update":
+            if not isinstance(fault, dict):
+                return None
+            kind = fault.get("kind")
+            if kind == "concurrent_update" or (kind == "stale_read" and "updates" in fault):
                 return {"record": fault.get("key", fault.get("record")), **fault}
             return None
         injector = event.get("injector_event") or {}
@@ -237,6 +334,8 @@ def run_verifiers(
     :exc:`VerifierError` — neither is ever reported as a passing verdict.
     """
     results: list[dict[str, Any]] = []
+    if isinstance(trace, list):  # host invariants see unanswered calls too
+        trace = with_unanswered(trace)
     for invariant in invariants:
         invariant_id = invariant.get("id") if isinstance(invariant, dict) else invariant
         if not isinstance(invariant_id, str):

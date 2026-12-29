@@ -1,8 +1,8 @@
 # 13 - Contributing and ADLC Workflow
 
-**Status:** Revised for 0.3.0 · **Owner:** Tech lead · **Milestone scheme:** M0-M3 (ADR-006)
-**Lens:** ADLC (AI/Agentic Development Lifecycle) for a startup project: problem, users,
-MVP, risks, costs. No corporate bureaucracy, no day-wise timelines.
+**Status:** Aligned to the PRD · **Owner:** Tech lead · **Baseline:** `agentcrash-core` 0.4.0
+**Forward work:** [`docs/PRD.md`](../PRD.md) milestones V0–V3. The owner replied `go` on the [implementation plan](../plans/0.5.0-core-implementation-plan.md).
+**Lens:** ADLC for a startup project. No corporate bureaucracy, no day-wise timelines.
 
 ## 1. Principles
 
@@ -10,8 +10,7 @@ MVP, risks, costs. No corporate bureaucracy, no day-wise timelines.
    benchmark number, never a bare assertion.
 2. Determinism first. Anything that affects a verdict (invariants, clock, seed) must be
    reproducible from checked-in inputs.
-3. Small slices, gated by milestones. Work lands per milestone (M0-M3, ADR-006) and maps
-   to roadmap items R1-R7; nothing is scheduled by calendar day.
+3. Small slices. A bugfix on 0.4.0 can land now. A PRD item (decorator, proxy, new invariant, bundle) waits for `go`, then lands in V0, V1, V2 or V3. Do not schedule by calendar day, and do not revive R1–R7 as the plan (doc 15 section 3).
 4. The model proposes, code disposes. A model may only propose a schema-valid
    `policy_patch/v1`; deterministic invariants own every verdict (ADR-001, ADR-004).
 5. Domain-free core (ADR-009). Host- or domain-specific code lives in the host, not in
@@ -25,7 +24,7 @@ MVP, risks, costs. No corporate bureaucracy, no day-wise timelines.
 
 | Prefix | Use | Example |
 |---|---|---|
-| `feat/` | New capability | `feat/fault-catalog-v2` |
+| `feat/` | New capability that the PRD allows, or a 0.4.0 fix that adds behavior | `feat/check-junit` only after `go` and only in V2 |
 | `fix/` | Bug fix | `fix/prune-age-cutoff` |
 | `docs/` | Docs only (including ADLC) | `docs/runbook-refresh` |
 | `chore/` | Tooling, CI, deps | `chore/ci-windows-runner` |
@@ -60,7 +59,7 @@ PR template:
 ```markdown
 ## Goal (one paragraph)
 
-## Milestone: M0 | M1 | M2 | M3   (and roadmap item R1-R7 if any)
+## Milestone: V0 | V1 | V2 | V3 if this is PRD work after `go`; otherwise "0.4.0 fix"
 
 ## Changes
 
@@ -73,22 +72,16 @@ PR template:
 
 ## 3. Milestone-gated ADLC flow (no dates)
 
-Milestones are exit-gated: the next one starts only when the current gate is met. The
-M0-M3 scheme stays as defined in ADR-006; the old per-milestone scenario and `diagnose`
-gates were retired with ADR-009. Current mapping:
+Bugfixes on 0.4.0 do not wait for a milestone. New product scope waits for the owner's `go`, then follows V0–V3 in doc 15. The table below is the historical M0–M3 scheme (ADR-006). It is not permission to build adapters, sweeps, or diagnose/replay.
 
-| Milestone | Goal | Exit gate (all must hold) | Roadmap items |
-|---|---|---|---|
-| M0 Baseline | Domain-free core, offline loop, docs honest | Four gates green on py3.11-3.13; setup-guide demo loop gives FAIL then PASS; NFR-PERF-01 met (`bench.json`) | 0.3.0 scope, R7 hygiene |
-| M1 Coverage | Framework adapters, richer faults and invariants | Adapter examples run end to end offline; new faults and invariants have positive and negative tests | R1, R2, R3 |
-| M2 Measurement | Reliability metrics and standard traces | Metrics reproducible from stored runs; trace export validated | R4, R5 |
-| M3 Closing the loop | Host-supplied diagnose and replay; public release | Runner contract documented and tested; release checklist done | R6, R7 |
+| Milestone | Goal | What happened |
+|---|---|---|
+| M0 Baseline | Domain-free core | Shipped through 0.4.0. NFR-PERF-01 is the number in doc 12 |
+| M1 Coverage | Adapters, richer faults and invariants | Superseded. Decorator and a short fault/invariant list are V0–V2. Adapter packages are cut |
+| M2 Measurement | Sweeps and standard traces | Span export shipped in 0.4.0. Sweeps are cut |
+| M3 Closing the loop | Diagnose and replay | Cut until a user asks |
 
-The roadmap (`docs/plans/2026-11-14-sota-roadmap.md`) is a draft: implement a roadmap
-item only after the owner replies `go`.
-
-Change control inside a milestone: scope changes need owner approval in the PR or the
-roadmap doc (doc 15); ADR changes follow section 6.
+Change control: scope changes need owner approval in the PR. ADR changes follow section 6. Future scope changes edit the PRD, not the retired roadmap, and only with the owner.
 
 ## 4. Definition of Done
 
@@ -101,8 +94,8 @@ A task is done only when all of these hold:
 - [ ] Docs updated: README, `docs/setup.md`, or the ADLC doc touched if behavior,
       contracts, flags, or ops changed; `CHANGELOG.md` updated for user-visible change.
 - [ ] Security and failure cases considered (section 5).
-- [ ] Perf-sensitive change (`sdk.py`, `tracer.py`, `events.py`): `bench/run_overhead.py`
-      re-run and compared with `docs/phase7-evidence/bench.json`.
+- [ ] Perf-sensitive change (`sdk.py`, `tracer.py`, `events.py`): `bench/run_overhead.py --out <temp file>`
+      re-run on an idle machine and compared with `bench/results/bench.json`.
 - [ ] Human review completed for any agent-generated code.
 
 Gates (these are the CI steps in `.github/workflows/ci.yml`):
@@ -161,7 +154,7 @@ Gates (these are the CI steps in `.github/workflows/ci.yml`):
 ## 8. Release and versioning
 
 - SemVer. The package is `0.x`, so a minor release may break the API; every break gets a
-  migration row in `CHANGELOG.md`. Current version: 0.3.0 (verify with
+  migration row in `CHANGELOG.md`. Current version: 0.5.0 (verify with
   `python -m agentcrash --version`).
 - Release steps:
   1. Bump `version` in `pyproject.toml` and `__version__` in `src/agentcrash/__init__.py`

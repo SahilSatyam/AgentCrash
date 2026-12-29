@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="agentcrash.check" tests="2" failures="1" errors="0" skipped="0">
+    <properties>
+      <property name="run_id" value="run_0001" />
+      <property name="verdict" value="FAIL" />
+    </properties>
+    <testcase classname="agentcrash.checkout" name="required_step:charge" time="0" />
+    <testcase classname="agentcrash.checkout" name="duplicate_mutating_effect" time="0">
+      <failure message="duplicate effect(s): &lt;pay&gt; &amp; ? more" type="InvariantViolated">duplicate effect(s): &lt;pay&gt; &amp; ? more</failure>
+    </testcase>
+    <system-out>note: this trace holds 2 runs</system-out>
+  </testsuite>
+</testsuites>
