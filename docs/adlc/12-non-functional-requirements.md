@@ -23,26 +23,30 @@ byte-equality claims apply to verdict reports and `TraceWriter` output, not to S
 ## 2. Performance budgets
 
 Method (`bench/run_overhead.py`, result in `bench/results/bench.json`): three loops are run
-30 times each, interleaved so machine drift hits all three equally, after one warm-up each. They
+150 times each, interleaved so machine drift hits all three equally, after one warm-up each. They
 are a bare 12-step loop, the same loop instrumented through the manual SDK path (`run`, `step`,
 `maybe_fault`, `record_tool`), and the same steps through an `@ac.tool`-decorated stub inside
 one run. Both instrumented loops record three hash-chained, redacted events per step. Each stub
-step does 2 ms of deterministic busy work standing in for a tool or model call. That is a harsh
-floor: networked tool calls typically take 10 ms or more and model calls 100 ms or more, so real
-overhead is smaller. The script compares medians and exits non-zero on a budget miss.
-Absolute per-event costs do not depend on the 2 ms assumption.
+step does 75,000 loop iterations of CPU work, about 2 ms on the reference laptop, standing in for
+a tool or model call. That is a harsh floor: networked tool calls typically take 10 ms or more
+and model calls 100 ms or more, so real overhead is smaller. Each ratio is the median of the
+per-iteration differences from the bare loop, divided by the bare median. The script exits
+non-zero on a budget miss. Absolute per-event costs do not depend on the stub size.
 
-The figures are machine-dependent. The values below were measured on an idle Windows laptop.
-On the same laptop, the measured overhead was about 4x higher while an unrelated CPU-heavy job
-was running, enough to fail the gate. Run the gate on an idle machine.
+The stub is a fixed amount of work, not a fixed time, so it slows down with the CPU as the SDK
+does. The values below were measured on a Windows laptop (Ryzen 7 7735HS, Python 3.12, Balanced
+power plan, on AC). On that laptop the decorator ratio stayed between 0.047 and 0.083 under
+Windows efficiency mode, a busy sibling thread and 8 busy processes. With the earlier 2 ms timed
+stub, efficiency mode alone pushed it over 0.10. Absolute microsecond figures still rise on a
+slower CPU.
 
 | ID | Metric | Target | Measured (`bench.json`) | Workload / conditions | Verification | Priority |
 |---|---|---|---|---|---|---|
-| NFR-PERF-01 | SDK overhead vs bare loop, relative (manual path) | Median instrumented run ≤ 10% slower than median bare run | 2.65% (`overhead_ratio` 0.0265; 24.648 ms vs 24.011 ms) | 12 steps, 2 ms stub step, 30 interleaved runs, medians. Path is `run`, `step`, `maybe_fault`, `record_tool` | `python bench\run_overhead.py` (`overhead_pass`). Covers FR-01, FR-19 | P0 |
-| NFR-PERF-01b | SDK overhead vs bare loop, relative (decorator path) | Median decorated run ≤ 10% slower than median bare run | 4.13% (`decorator_overhead_ratio` 0.0413; 25.003 ms vs 24.011 ms); 82.7 µs added per step (`decorator_overhead_us_per_step`) | Same steps, stub and runs as NFR-PERF-01. Each step is one call of an `@ac.tool` function inside one run. `@ac.tool` is newer than the 0.4.0 release | `python bench\run_overhead.py` (`decorator_overhead_pass`). Covers PRD FR-INT-1 | P0 |
+| NFR-PERF-01 | SDK overhead vs bare loop, relative (manual path) | Median instrumented run ≤ 10% slower than median bare run | 4.36% (`overhead_ratio` 0.0436; 24.857 ms vs 23.824 ms) | 12 steps, 75,000-iteration stub, 150 interleaved runs, paired differences. Path is `run`, `step`, `maybe_fault`, `record_tool` | `python bench\run_overhead.py` (`overhead_pass`). Covers FR-01, FR-19 | P0 |
+| NFR-PERF-01b | SDK overhead vs bare loop, relative (decorator path) | Median decorated run ≤ 10% slower than median bare run | 7.51% (`decorator_overhead_ratio` 0.0751; 25.525 ms vs 23.824 ms); 149.0 µs added per step (`decorator_overhead_us_per_step`) | Same steps, stub and runs as NFR-PERF-01. Each step is one call of an `@ac.tool` function inside one run. `@ac.tool` is newer than the 0.4.0 release | `python bench\run_overhead.py` (`decorator_overhead_pass`). Covers PRD FR-INT-1 | P0 |
 | NFR-PERF-02 | Trace size | A 100-step trace ≤ 2 MiB (2,097,152 bytes) | 37,797 bytes (`hundred_step_bytes`), about 380 bytes per event | 100 `TraceWriter` events with a small `args`/`detail` payload | `python bench\run_overhead.py` (`trace_size_pass`). Covers FR-20 | P0 |
-| NFR-PERF-03 | Tracer cost per event | `TraceWriter` ≤ 60 µs per event, flushed per line | 16.9 µs (`tracer_us_per_event`) | 2000 events, best of 5 | `python bench\run_overhead.py` (`tracer_pass`) | P0 |
-| NFR-PERF-04 | SDK cost per event (absolute) | Reported, not gated | 7.3 µs per event (`sdk_us_per_event`); 53.1 µs added per step (`overhead_us_per_step`) | 2000 `record_tool` events, best of 5 | `bench.json` | P1 |
+| NFR-PERF-03 | Tracer cost per event | `TraceWriter` ≤ 60 µs per event, flushed per line | 18.7 µs (`tracer_us_per_event`) | 2000 events, best of 5 | `python bench\run_overhead.py` (`tracer_pass`) | P0 |
+| NFR-PERF-04 | SDK cost per event (absolute) | Reported, not gated | 9.5 µs per event (`sdk_us_per_event`); 86.7 µs added per step (`overhead_us_per_step`) | 2000 `record_tool` events, best of 5 | `bench.json` | P1 |
 
 Rationale: the harness must be near-free next to tool and model time. Model latency is
 excluded from every budget; only harness time counts. Removed in 0.3.0: the old
@@ -120,13 +124,13 @@ exact; any deviation fails the gate.
 
 1. Determinism drill (DET-01…03): `.\.venv\Scripts\python -m pytest tests/test_acr001.py tests/test_tracer.py -q` passes.
    Run `check --report-out a.json` and `--report-out b.json` on the same trace; `Get-FileHash a.json, b.json` shows equal hashes (DET-02).
-2. Budget drill (PERF-01…04, including 01b), on an idle machine: `.\.venv\Scripts\python bench\run_overhead.py` prints and writes
+2. Budget drill (PERF-01…04, including 01b): `.\.venv\Scripts\python bench\run_overhead.py` prints and writes
    `bench/results/bench.json` (pass `--out <path>` to leave the evidence file untouched) and exits 0. Values in that file:
-   `overhead_ratio` 0.0265 and `decorator_overhead_ratio` 0.0413 against the 0.10 target (`overhead_pass` and
-   `decorator_overhead_pass` true), `overhead_us_per_step` 53.1, `decorator_overhead_us_per_step` 82.7, `sdk_us_per_event` 7.3,
-   `tracer_us_per_event` 16.9 against 60.0 (`tracer_pass` true), `hundred_step_bytes` 37,797 against 2,097,152 (`trace_size_pass`
-   true). A run on other hardware may differ; the pass flags are the gate, the numbers are the evidence. Medians over 30 interleaved
-   runs absorb short scheduler noise but not sustained CPU load, so rerun on an idle machine before filing a regression.
+   `overhead_ratio` 0.0436 and `decorator_overhead_ratio` 0.0751 against the 0.10 target (`overhead_pass` and
+   `decorator_overhead_pass` true), `overhead_us_per_step` 86.7, `decorator_overhead_us_per_step` 149.0, `sdk_us_per_event` 9.5,
+   `tracer_us_per_event` 18.7 against 60.0 (`tracer_pass` true), `hundred_step_bytes` 37,797 against 2,097,152 (`trace_size_pass`
+   true). A run on other hardware may differ; the pass flags are the gate, the numbers are the evidence. The microsecond figures
+   rise on a slower CPU, so compare them across runs only on the same machine in the same power state.
 3. Harness-correctness drill (REL-01…04): `.\.venv\Scripts\python -m pytest tests/test_sdk.py tests/test_generic_core.py tests/test_server_ingestion.py -q` passes.
    Fail-closed spot check (REL-05): `agentcrash check --trace <non-JSON file> --invariant duplicate_mutating_effect` exits 3; `agentcrash check --trace x.jsonl` exits 2.
 4. Portability drill (PORT-01…03): CI matrix (Python 3.11, 3.12, 3.13 on Ubuntu and Windows) runs ruff, black, `pytest -q` (285 tests) and the ACR001 test.
@@ -164,3 +168,4 @@ the 2 MiB target is.
 | M0 draft | Full NFR set for the scenario-runner prototype | Group B |
 | 0.3.0 rewrite | PERF-01/02 reworded to the interleaved-median SDK method and numbers in `bench.json`; tracer and SDK per-event budgets added; unverifiable NFRs (golden suite, replay cost, demo time, model-backed items) removed; verification drills rewritten to commands that exist | Docs rewrite |
 | 0.5.0 WP1.7 | NFR-PERF-01b added for `@ac.tool`; performance figures and evidence path moved to `bench/results/bench.json`; idle-machine condition stated | Docs |
+| 0.5.0 pre-gate | Stub step changed from 2 ms of clock time to a fixed 75,000 iterations, 30 runs to 150, ratios from paired differences; targets unchanged; figures re-measured | Docs |

@@ -92,7 +92,7 @@ Goals for 0.5.0 are G1-G4 in the PRD. Metrics and which of them are testable now
 |---|---|---|
 | Budget | Median instrumented run at most 10% slower than the median bare run | Doc 12, NFR-PERF-01 |
 | Measured on the manual SDK path | Stated only in [doc 12](12-non-functional-requirements.md) | `bench/run_overhead.py` |
-| What that path is | 12 steps, 2 ms stub, `run` / `step` / `maybe_fault` / `record_tool` | Doc 12 section 2 |
+| What that path is | 12 steps, fixed-work stub of about 2 ms, `run` / `step` / `maybe_fault` / `record_tool` | Doc 12 section 2 |
 | Decorator path (`@ac.tool`) | Same budget as the manual path (PRD FR-INT-1 and section 8). Measurement stated only in doc 12 | Doc 12, NFR-PERF-01b |
 
 `docs/architecture-decoupling.md` is named by the PRD (FR-DOC-2) and was removed. [Doc 12](12-non-functional-requirements.md) is the one overhead statement, which satisfies FR-DOC-2. Do not add a second one beside it.

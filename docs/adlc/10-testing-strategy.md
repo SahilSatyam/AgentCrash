@@ -118,7 +118,7 @@ deadlock fails instead of hanging.
 
 ## 6. Perf evidence (NFR-PERF-01)
 
-`bench/run_overhead.py` measures per-run overhead of the manual SDK path and the `@ac.tool` path against a bare 12-step loop with 2 ms stub steps. The budget, the measured numbers, and the evidence file are stated only in doc 12. This section does not copy them. Re-run the bench after any change to `sdk.py`, `tracer.py`, or `events.py`.
+`bench/run_overhead.py` measures per-run overhead of the manual SDK path and the `@ac.tool` path against a bare 12-step loop whose stub steps do a fixed amount of CPU work (about 2 ms). The budget, the measured numbers, and the evidence file are stated only in doc 12. This section does not copy them. Re-run the bench after any change to `sdk.py`, `tracer.py`, or `events.py`.
 
 ## 7. CI gates
 
