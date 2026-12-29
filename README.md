@@ -167,7 +167,7 @@ It prints `naive FAIL`, then `fixed PASS`.
 
 ## Integrations
 
-AgentCrash has three integrations today. Your code owns the agent loop in all of
+AgentCrash has four integrations today. Your code owns the agent loop in all of
 them.
 
 | Integration | Use it when |
@@ -175,6 +175,7 @@ them.
 | `@ac.tool` decorator | The tool is a Python function you can decorate |
 | Manual SDK: `run`, `step`, `maybe_fault`, `record_tool` | You cannot decorate the call, or you want to choose what is recorded |
 | `agentcrash mcp-proxy` | The agent reaches its tools through a stdio MCP server |
+| `agentcrash intercept` | The agent calls HTTP APIs with `httpx2` and runs as a Python child |
 
 ## MCP proxy
 
@@ -210,6 +211,32 @@ tools:
 
 The [checkout example](examples/checkout/README.md) runs the proxy end to end.
 
+## HTTP interceptor
+`agentcrash intercept` runs a Python child with the interceptor installed. It
+needs no change to the child's code:
+```bash
+python -m agentcrash intercept --rules rules.yaml --trace-out traces/http.jsonl -- python my_agent.py
+```
+A rules file can name tools and take the idempotency key from the JSON body:
+```yaml
+schema_version: rules/v1
+faults:
+  payments.charge: {kind: timeout_after_commit, occurrence: 1}
+tools:
+  - name: payments.charge
+    match: {method: POST, host: pay.local, path: /v1/charges}
+    key: {pointer: /body/order_id}
+```
+- The interceptor patches `httpx2` sync and async transports only. Install the
+  optional extra: `pip install -e ".[http]"` from a source checkout.
+- Without rules, a tool is `METHOD host/path-template`, the key is the
+  `Idempotency-Key` header, and GET, HEAD and OPTIONS are read-only.
+- Calls to model API hosts are `opaque_http` events. Their bodies are not read.
+  Add hosts with `llm_hosts` in the rules.
+- `Authorization`, `Proxy-Authorization` and `Cookie` headers are never recorded.
+- `--trace-out` is overwritten each time the child starts.
+- The launcher covers Python child processes only. It prepends a temporary
+  `sitecustomize` and chain-imports an existing one.
 ## Judge a saved trace
 
 `ac.trace(run_id)` returns a list of events. Write one JSON object per line to
@@ -283,6 +310,9 @@ when redaction makes two different operations look alike.
   than `timeout_before_commit` do nothing.
 - MCP proxy: faults are not injected into batch members or calls without an `id`.
 - MCP proxy: every tool counts as mutating unless a rule says `mutating: false`.
+- HTTP interceptor: only `httpx2` sync and async transports are patched, and
+  only Python children launched by `agentcrash intercept` are covered. Other
+  HTTP clients and non-Python processes are invisible to it.
 
 ## How it fits together
 
@@ -332,6 +362,7 @@ python -m agentcrash check --trace run.jsonl --plugin my_agent.invariants \
 |---|---|
 | SDK and `check` (released 0.4.0) | `pip install agentcrash-core` |
 | Control-plane service | `pip install "agentcrash-core[server]"` |
+| HTTP interception from source | `uv venv && uv pip install -e ".[http]"` |
 | Source checkout with test tools | `uv venv && uv pip install -e ".[dev]"` |
 
 No API key is needed, and the test suite runs offline.

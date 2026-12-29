@@ -19,8 +19,9 @@
 | Trace file | JSONL, one `TraceWriter` envelope per line | `TraceWriter` (`tracer.py`) | `check`, `verify_chain` | Redacted. |
 | Policy | YAML, `policy/v1` | Host | Host runner, `policy.py` | Low. |
 | Policy patch | JSON, `policy_patch/v1` | Host or `fetch_live_patch` | `apply_patch` | Low. Model-proposed, schema-gated. |
-| Rules file | YAML or JSON, `rules/v1` | Host | `mcp-proxy` | Fault payloads appear unredacted in `fault` events. |
+| Rules file | YAML or JSON, `rules/v1` | Host | `mcp-proxy`, `intercept` | Fault payloads appear unredacted in `fault` events. |
 | Proxy trace | JSONL of SDK events (schema v1) | `mcp-proxy` | `check`, `verify_sdk_chain` | Redacted, except fault descriptors on events. |
+| HTTP trace | JSONL of SDK events (schema v1) | `intercept` / `http_intercept` | `check`, `verify_sdk_chain` | Redacted. LLM host events carry no body. |
 | State snapshot | JSON, `env_state/v1` | `Ledger.snapshot` | `check --state` | Synthetic. |
 | Verdict report | JSON | `check` | CI, humans, `POST /v1/evaluations` | Evidence strings may quote trace steps. |
 | Control-plane store | SQLite WAL by default; memory or Postgres if selected | `server.py` | Lab, `/v1` API | The SQLite file survives restart. `memory` does not. |
@@ -73,7 +74,7 @@ tools:
 | `faults` | Optional map of tool name to a flat fault descriptor: `kind` (required), `occurrence` (integer from 1, or `all`), the kind's catalog params, and `as` (`tool_error`, the default, or `jsonrpc_error`; the shape of a proxy timeout). Each entry is checked against the fault catalog. |
 | `tools[]` | Optional. `name` (required), `mutating`, `key`, `match`. |
 | `tools[].key` | Exactly one of `pointer` (RFC 6901) or `header`. The proxy resolves `pointer` against the request's `params` and records the value as `inputs.idempotency_key`, unless the arguments already carry one. |
-| `tools[].match`, `tools[].key.header`, `llm_hosts` | Accepted by the schema for the planned HTTP interceptor. The proxy ignores them. |
+| `tools[].match`, `tools[].key.header`, `llm_hosts` | Used by the HTTP interceptor. The proxy ignores them. `match` is exact on method, host and path; `llm_hosts` adds to the built-in model API hosts. |
 
 Other top-level keys, and other keys inside a tool rule, are refused.
 
@@ -143,7 +144,7 @@ Two JSON shapes exist. `check` loads any JSONL file as a list of objects, and ea
 | `workflow` | string | Name passed to `ac.run(name)` or `@ac.workflow(name)`. |
 | `step` | string or null | Step name. For `fault` events, the boundary name. |
 | `parent_step` | string or null | Reserved. The SDK does not set it today. |
-| `kind` | string | SDK emits `run_start`, `run_end`, `step_start`, `step_end`, `tool`, `fault`, `result`. |
+| `kind` | string | SDK emits `run_start`, `run_end`, `step_start`, `step_end`, `tool`, `fault`, `result`. The HTTP interceptor also emits `opaque_http` for model API traffic. |
 | `status` | string | `ok` (default) or `error`. Tool events can also be `unknown`. |
 | `seq` | int | Positive, gapless, starts at 1 for each run. |
 | `tool` | string or null | Tool name for `tool` events. |

@@ -48,6 +48,7 @@ asks (PRD Appendix B). They are not an open roadmap item.
 | `src/agentcrash/_faultsim.py` | `InjectedTimeout`, output fault transforms (pure) | Fault work |
 | `src/agentcrash/_sink.py` | `JsonlSink`: trace written as events happen | SDK and proxy work |
 | `src/agentcrash/rules.py`, `schemas/rules.json` | `rules/v1` loader and schema | Proxy work |
+| `src/agentcrash/http_intercept.py` | `httpx2` transport patch, mapping, launcher | HTTP capture work |
 | `src/agentcrash/mcp_proxy.py` | stdio MCP proxy | Proxy work |
 | `src/agentcrash/events.py` | Event schema v1 (`make_event`) | Rarely; versioned |
 | `src/agentcrash/injector.py` | `FAULT_CATALOG`, `validate_fault_entry`, `UnknownFaultError` | Fault work |
@@ -106,7 +107,7 @@ Secrets come from the environment only (doc 11).
 CI runs these gates (`ci.yml`) and then the checkout reference workflow. Expect
 all tests to pass. Ruff and Black use line length 100 (`pyproject.toml`).
 
-### 4.2 CLI (`check`, `serve`, `mcp-proxy`)
+### 4.2 CLI (`check`, `serve`, `mcp-proxy`, `intercept`)
 
 ```powershell
 .\.venv\Scripts\python -m agentcrash --version
@@ -115,11 +116,14 @@ all tests to pass. Ruff and Black use line length 100 (`pyproject.toml`).
 .\.venv\Scripts\python -m agentcrash serve --port 8901
 .\.venv\Scripts\python -m agentcrash mcp-proxy --rules rules.yaml `
   --trace-out mcp.jsonl -- python my_server.py
+.\.venv\Scripts\python -m agentcrash intercept --rules rules.yaml `
+  --trace-out http.jsonl -- python my_agent.py
 ```
 
 `mcp-proxy` flags: `--rules`, `--trace-out` (required, overwritten), `--seed`,
-`--workflow`; the server command follows `--`. Doc 07 section 2.3 has the exit
-codes.
+`--workflow`; the server command follows `--`. `intercept` takes the same flags
+plus `--project`; it installs `httpx2` interception in the child and needs the
+`http` extra. Doc 07 sections 2.3 and 2.4 have the exit codes.
 
 `check` flags: `--trace` (required), `--invariant` (repeatable), `--plugin`,
 `--state`, `--report-out`, `--format text|json`, `--verify-chain`,

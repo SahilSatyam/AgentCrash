@@ -46,7 +46,7 @@ Shipped through 0.4.0 (doc 15 and `CHANGELOG.md`):
 6. CLI `check` (exit 0/1/2/3) with `--verify-chain`, `--signing-key`, `--fuzz`, `--scan-pii`. `serve` is the other command.
 7. `to_otel_spans` / `export_otel_spans` for hosts that want standard spans. JSONL remains the evidence of record.
 
-Built after 0.4.0 and not yet released: the `@ac.tool` decorator, `agentcrash mcp-proxy` with `rules/v1`, the checkout reference workflow, and Windows in CI. Specified in the PRD and not built: HTTP interceptor, the real-agent workflow, three more faults, three more invariants, JUnit, baseline regression flag, bundle and `verify`.
+Built after 0.4.0 and not yet released: the `@ac.tool` decorator, `agentcrash mcp-proxy` with `rules/v1`, `agentcrash intercept` with the `httpx2` HTTP interceptor, the checkout reference workflow, and Windows in CI. Specified in the PRD and not built: the real-agent workflow, three more faults, three more invariants, JUnit, baseline regression flag, bundle and `verify`.
 
 ## 5. Feasibility
 

@@ -1,9 +1,9 @@
 # 05 -- System design and architecture (AgentCrash)
 
-**Status:** Aligned to the PRD -- **Owner:** Tech lead -- **Describes:** `agentcrash-core` 0.4.0, plus `@ac.tool` and the MCP proxy (unreleased)
+**Status:** Aligned to the PRD -- **Owner:** Tech lead -- **Describes:** `agentcrash-core` 0.4.0, plus `@ac.tool`, the MCP proxy and the HTTP interceptor (unreleased)
 **Product direction:** [`docs/PRD.md`](../PRD.md), target 0.5.0. The owner replied `go` on the [implementation plan](../plans/0.5.0-core-implementation-plan.md).
-**Deps:** `pyyaml` and `jsonschema`; extras `server`, `dev`. Import name `agentcrash`, MIT, Python 3.11+.
-The HTTP interceptor and `bundle` / `verify` are not built and are not in the diagrams.
+**Deps:** `pyyaml` and `jsonschema`; extras `server`, `http`, `dev`. Import name `agentcrash`, MIT, Python 3.11+.
+The HTTP interceptor is built and unreleased; it is not in the diagrams below. `bundle` / `verify` are not built.
 
 ## 1. Startup lens
 
@@ -283,7 +283,7 @@ The budget and the measured numbers live only in doc 12. This design doc does no
 
 ## 11. What the design does not include yet
 
-The HTTP interceptor, JUnit, baseline gating, and `bundle` / `verify` are specified in the PRD and are not components in the diagrams above. The old R1–R7 map is historical; doc 15 section 3 is the disposition. Do not add an adapter package or a diagnose command from this section.
+The HTTP interceptor is documented in doc 07 section 2.4. JUnit, baseline gating, and `bundle` / `verify` remain unbuilt and are not components in the diagrams above. The old R1–R7 map is historical; doc 15 section 3 is the disposition. Do not add an adapter package or a diagnose command from this section.
 
 ## 12. Open questions
 

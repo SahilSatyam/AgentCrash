@@ -1,14 +1,14 @@
 # 07 -- API and CLI contracts (AgentCrash)
 
-**Status:** Aligned to the PRD -- **Owner:** Tech lead -- **Describes:** `agentcrash-core` 0.4.0, plus `@ac.tool` and `mcp-proxy` (unreleased)
-**Product direction:** [`docs/PRD.md`](../PRD.md). Commands named there (`intercept`, `bundle`, `verify`, JUnit, `--baseline`) are **Planned** and are not flags in this file.
+**Status:** Aligned to the PRD -- **Owner:** Tech lead -- **Describes:** `agentcrash-core` 0.4.0, plus `@ac.tool`, `mcp-proxy` and `intercept` (unreleased)
+**Product direction:** [`docs/PRD.md`](../PRD.md). Commands named there (`bundle`, `verify`, JUnit, `--baseline`) are **Planned** and are not flags in this file.
 Flags below come from `src/agentcrash/cli.py`. `--version` prints `agentcrash 0.4.0`.
 
 ## 1. Surfaces
 
 | Surface | Stability | Notes |
 |---|---|---|
-| CLI: `check`, `serve`, `mcp-proxy`, `--version` | v1 | Only these commands exist. `mcp-proxy` is unreleased. |
+| CLI: `check`, `serve`, `mcp-proxy`, `intercept`, `--version` | v1 | Only these commands exist. `mcp-proxy` and `intercept` are unreleased. |
 | Python API (`agentcrash`, submodules) | v1, pre-1.0 package | Names re-exported in `agentcrash.__all__` are the supported set. |
 | HTTP `/v1` control plane | v1 | Versioned by path prefix. |
 | File formats | See doc 06 | Event schema 1, `policy/v1`, `policy_patch/v1`, `rules/v1`, `env_state/v1`, verdict `api_version: "v1"`. |
@@ -31,10 +31,10 @@ Environment variables read by the core:
 Invoke as `python -m agentcrash <command>` (identical to the console script `agentcrash`; prefer `python -m` on Windows when Smart App Control blocks the script).
 
 ```
-usage: agentcrash [--version] {check, serve, mcp-proxy} ...
+usage: agentcrash [--version] {check, serve, mcp-proxy, intercept} ...
 ```
 
-- `--version` anywhere before `--` prints `agentcrash 0.4.0` and exits 0. After `--` it belongs to the server command of `mcp-proxy`.
+- `--version` anywhere before `--` prints `agentcrash 0.4.0` and exits 0. After `--` it belongs to the child command of `mcp-proxy` or `intercept`.
 - No arguments prints usage and exits 2. `-h` or `--help` prints usage and exits 0.
 - Unknown command prints `agentcrash: unknown command '<x>'` to stderr and exits 2.
 
@@ -186,6 +186,37 @@ A server that itself exits 2 gives the same code. The stderr line `agentcrash mc
 
 When the client closes stdin, the proxy closes the server's stdin and waits. It terminates a server that stays silent for 10 s. If the client kills the proxy, the trace has no `run_end`.
 
+### 2.4 `agentcrash intercept` (unreleased)
+Run a Python child with `httpx2` interception installed. The child needs no
+AgentCrash code.
+```
+usage: agentcrash intercept [--rules R] --trace-out T [--seed N] [--workflow W] [--project P] -- <python command...>
+```
+| Argument | Required | Default | Meaning |
+|---|---|---|---|
+| `--rules R` | no | none | `rules/v1` file (doc 06 section 3.2). Without it, default mapping and no faults. |
+| `--trace-out T` | yes | none | JSONL trace. An existing file is overwritten. Parent directories are created. |
+| `--seed N` | no | rules `seed` | Seed recorded in the run manifest. |
+| `--workflow W` | no | `http-intercept` | Workflow name in the trace. |
+| `--project P` | no | `default` | Project name in the trace. |
+| `-- <python command...>` | yes | none | The child program and its arguments. |
+The child gets a temporary `sitecustomize.py` first on `PYTHONPATH`; an existing
+`sitecustomize` is chain-imported. Only Python children are covered. `httpx2`
+must be installed in the child's environment (`agentcrash-core[http]`).
+Classification: model API hosts (built-in plus `llm_hosts`) give an
+`opaque_http` event with no body read and are never faulted; otherwise the first
+`tools[]` rule whose `match` equals method, host and path gives the name and key;
+otherwise the name is `METHOD host/path-template`, the key is `Idempotency-Key`,
+and GET, HEAD and OPTIONS are `mutating: false`. A `key.pointer` resolves against
+`{method, host, path, headers, body}`; `key.header` names one request header.
+`Authorization`, `Proxy-Authorization` and `Cookie` are never recorded.
+Faults: `timeout_before_commit` raises `httpx2.ConnectTimeout` without sending;
+`timeout_after_commit` sends, reads the response, then raises
+`httpx2.ReadTimeout`; `poisoned_doc` and `concurrent_update` change a JSON
+response body. A non-JSON body is left alone and the fault is marked
+`applied: false`.
+Exit codes are the child's. `2` is `E_CONFIG`: no child command, unknown
+arguments before `--`, invalid rules, or a child that cannot start.
 ## 3. Python API
 
 All signatures below are the 0.4.0 public surface unless a line says otherwise. Names marked (top) are importable from `agentcrash`. `signing_key` on `WorkflowConfig` and `to_otel_spans` / `export_otel_spans` are part of that surface. `@ac.tool` (`AgentCrash.tool`), `InjectedTimeout`, `declared_tools`, `unrecorded_calls`, the `mutating` and `untrusted` arguments and `agentcrash.rules` are newer than 0.4.0 and not yet released.

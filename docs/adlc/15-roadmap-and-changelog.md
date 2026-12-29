@@ -20,7 +20,7 @@ The order and the gates below still apply.
 | Milestone | Scope | Exit | Status |
 |---|---|---|---|
 | V0 docs and decorator | FR-DOC-1..4, FR-INT-1, FR-INT-4 | Docs match this positioning and the 0.4.0 design; `@ac.tool` matches the manual 3-call trace pattern; `AGENTCRASH_DISABLED=1` leaves return values unchanged | Done, unreleased |
-| V1 proxies and two workflows | FR-INT-2, FR-INT-3, FR-INT-5, FR-REF-1, FR-REF-2 | MCP and HTTP each produce a verdict; the real-agent integration log is written and its bugs are fixed; **then** run the validation gate | Partly done, unreleased. Built: MCP proxy (FR-INT-2, MCP half of FR-INT-5) and checkout workflow (FR-REF-1). Not built: HTTP interceptor and the real-agent run |
+| V1 proxies and two workflows | FR-INT-2, FR-INT-3, FR-INT-5, FR-REF-1, FR-REF-2 | MCP and HTTP each produce a verdict; the real-agent integration log is written and its bugs are fixed; **then** run the validation gate | Partly done, unreleased. Built: MCP proxy (FR-INT-2, MCP half of FR-INT-5), HTTP interceptor (FR-INT-3, HTTP half of FR-INT-5) and checkout workflow (FR-REF-1). Not built: the real-agent run |
 | V2 vocabulary and CI | FR-FLT-1..3, FR-INV-1..4, FR-CI-1, FR-CI-2 | `rate_limit`, `stale_read`, `duplicate_delivery`; `exactly_once`, `bounded_retries`, `no_action_after_untrusted`; claims block on every built-in; JUnit; `--baseline` with `--fail-on-regression` | Not started |
 | V3 evidence | FR-EVD-1..3, FR-EVD-5, then FR-EVD-4 and FR-REF-3 if the gate allows | `agentcrash bundle` and `verify`; tamper test fails; scope sentence and declared-only sentence present | Not started |
 
@@ -52,7 +52,7 @@ Versions follow SemVer. While the version is `0.x`, minor releases may break the
 
 ### Unreleased
 
-`@ac.tool`, `InjectedTimeout`, `mutating` and `untrusted` event fields, run manifest, `rules/v1`, `agentcrash mcp-proxy`, checkout reference workflow, Windows in CI. `duplicate_mutating_effect` now skips `mutating: false` and counts the new `unknown` status. Redaction covers more key names and every `error`.
+`@ac.tool`, `InjectedTimeout`, `mutating` and `untrusted` event fields, run manifest, `rules/v1`, `agentcrash mcp-proxy`, `agentcrash intercept` with the `httpx2` HTTP interceptor, `tool_succeeded`, `exactly_once`, checkout reference workflow, Windows in CI. `duplicate_mutating_effect` now skips `mutating: false` and counts the new `unknown` status. Redaction covers more key names and every `error`.
 
 ### 0.4.0
 

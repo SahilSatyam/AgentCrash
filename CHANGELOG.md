@@ -22,6 +22,10 @@ Not on PyPI yet. Use a source checkout.
   `declared_tools` and `seed`. An unknown fault kind is refused.
 - `agentcrash mcp-proxy`: records a stdio MCP server's tool calls and injects
   faults, with no change to host code.
+- `agentcrash intercept`: runs a Python child with `httpx2` sync and async
+  transports patched. `http_intercept.install` / `uninstall` also work in
+  process. Model API hosts become `opaque_http` events with no body read.
+  Optional extra: `agentcrash-core[http]` (`httpx2>=2.16,<3`).
 - Checkout reference workflow in `examples/checkout/`: the naive agent fails, the
   fixed one passes. CI runs both.
 - Windows in the CI matrix, beside Ubuntu.
@@ -63,7 +67,7 @@ Not on PyPI yet. Use a source checkout.
   Unmarked events count as mutating, as before.
 - `run_start` now carries the run manifest, so its `inputs` is no longer empty.
   Code that compares events or chain digests across versions will see a difference.
-- The CLI surface gained `mcp-proxy`.
+- The CLI surface gained `mcp-proxy` and `intercept`.
 - `--version` only counts before `--`. Arguments after `--` belong to the server
   command that `mcp-proxy` launches.
 - Tool events have three statuses: `ok`, `error` and `unknown` (the effect may or

@@ -1,6 +1,6 @@
 # 08 — Architecture Decision Records (Template + Ratified ADRs)
 
-**Status:** Approved history · **Owner:** Tech lead · **Baseline:** decisions through ADR-012; ADR-013 to ADR-016 are Proposed
+**Status:** Approved history · **Owner:** Tech lead · **Baseline:** decisions through ADR-013; ADR-014 to ADR-016 are Proposed
 **Forward scope:** [`docs/PRD.md`](../PRD.md) (2026-12-15). Do not edit an Accepted ADR to match the PRD. Supersede it with ADR-010 or later.
 
 ## What changed after these ADRs
@@ -15,7 +15,7 @@ ADR-001 through ADR-009 stay the record of decisions already made. The PRD does 
 | Milestones | M0–M3 (ADR-006) gated 0.2.0–0.4.0 | 0.5.0 uses V0–V3 in the PRD. Adapter packages, sweeps, and diagnose/replay are cut (doc 15 section 3) |
 | Injection outcomes | Report tool-path facts | Do not split "injection ignored" from "injection refused". That split needs a judgment on natural language |
 
-New work that the PRD specifies (`@ac.tool`, MCP proxy, HTTP interceptor, claims blocks, bundle) needs its own ADR when implementation is allowed, not a silent edit here. ADR-010 to ADR-016 below are those records. The owner accepted ADR-010 to ADR-012; ADR-013 to ADR-016 are still Proposed.
+New work that the PRD specifies (`@ac.tool`, MCP proxy, HTTP interceptor, claims blocks, bundle) needs its own ADR when implementation is allowed, not a silent edit here. ADR-010 to ADR-016 below are those records. The owner accepted ADR-010 to ADR-013; ADR-014 to ADR-016 are still Proposed.
 
 ## Why ADRs exist here
 
@@ -529,7 +529,7 @@ revisions whose messages differ.
 
 ## ADR-013: HTTP interceptor
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Milestone:** V1
 - **Decision owner:** Tech lead
 - **Related requirements:** FR-INT-3, FR-INT-5 (plan section 3, D-09)
@@ -544,7 +544,7 @@ LLM API traffic must never be parsed.
 - Patch the client transport in process, activated by
   `agentcrash intercept --rules R --trace-out T -- python agent.py` or by
   `http_intercept.install()` and `uninstall()`.
-- Support exactly one client family in 0.5.0, chosen from what the FR-REF-2 agent imports.
+- Support exactly one client family in 0.5.0. `httpx2` 2.16.x, sync and async, is the tested family: it is already the repo's dev dependency and is the client the loopback fixtures use. It ships as the `http` extra. Another family may follow the FR-REF-2 target choice; the interceptor does not claim support for it until then.
 - A host in `llm_hosts` gives an `opaque_http` event: body not read, never faulted. Else a
   matching rule names the tool and key. Else the name is `METHOD host/path-template`, the
   key is the `Idempotency-Key` header, and `GET`, `HEAD`, `OPTIONS` are not mutating.
@@ -558,7 +558,7 @@ client library.
 
 - The launcher covers Python child processes only.
 - A client library release can break the patch, so docs state a tested version range.
-- The core keeps two required dependencies.
+- The core keeps two required dependencies. The client is the optional `http` extra. The tested range is recorded in `pyproject.toml`.
 
 ---
 
@@ -666,7 +666,7 @@ whitespace edit to a trace file does not break it.
 | ADR-010 | `@ac.tool` semantics | Accepted | V0 |
 | ADR-011 | Additive event fields in schema v1 | Accepted | V0, V1 |
 | ADR-012 | MCP proxy and the `rules/v1` file | Accepted | V1 |
-| ADR-013 | HTTP interceptor | Proposed | V1 |
+| ADR-013 | HTTP interceptor (`httpx2` 2.16.x) | Accepted | V1 |
 | ADR-014 | Invariant id grammar, new invariants, claims blocks | Proposed | V2 |
 | ADR-015 | CI outputs: JUnit and baseline gating | Proposed | V2 |
 | ADR-016 | Evidence bundle and offline `verify` | Proposed | V3 |

@@ -157,7 +157,37 @@ tools:
 The [checkout example](../examples/checkout/README.md#run-it-through-the-mcp-proxy)
 has a server and request files you can run without a client.
 
-## 4. Useful extras
+## 4. HTTP interceptor (Python children)
+Install the optional client extra in the environment that runs the agent:
+```bash
+uv pip install -e ".[http]"
+```
+The interceptor patches `httpx2` sync and async transports. The launcher needs
+no agent code:
+```bash
+python -m agentcrash intercept --rules rules.yaml --trace-out http.jsonl -- python my_agent.py
+```
+`rules.yaml` maps requests to tool names and keys. A three-line tool rule is
+enough when the key is in the body:
+```yaml
+schema_version: rules/v1
+tools:
+  - name: payments.charge
+    match: {method: POST, host: pay.local, path: /v1/charges}
+    key: {pointer: /body/order_id}
+```
+Without a rules file, the tool name is `METHOD host/path-template`, the key is
+the `Idempotency-Key` header, and GET, HEAD and OPTIONS are not mutating. Model
+API hosts are recorded as `opaque_http` and their bodies are not read. Add more
+with `llm_hosts`.
+After the child exits, check the trace:
+```bash
+python -m agentcrash check --trace http.jsonl --verify-chain \
+  --invariant exactly_once:payments.charge
+```
+The launcher prepends a temporary `sitecustomize` and chain-imports an existing
+one. It covers Python children only. `--trace-out` is overwritten on each start.
+## 5. Useful extras
 
 ```bash
 # JSON verdict on stdout (prose goes to stderr)
@@ -176,12 +206,13 @@ python -m agentcrash check --trace run.jsonl --invariant required_step:charge --
 python -m agentcrash serve --port 8901
 ```
 
-## 5. Troubleshooting
+## 6. Troubleshooting
 
 | Symptom | Fix |
 |---|---|
 | `cannot import name 'InjectedTimeout'` | The installed package is the 0.4.0 release. Install from a source checkout (section 2) |
 | `unknown invariant '...'` | Built-ins are `duplicate_mutating_effect`, `fresh_write_only[:<tool>,...]`, `no_lost_update`, `required_step:<name>`, `tool_succeeded:<tool>`, `exactly_once:<tool>[,key=<pointer>]`; anything else needs `--plugin` |
+| `httpx2 is not installed` from `intercept` | Install the optional client: `uv pip install -e ".[http]"` |
 | Fault never fires | Pass `fault_injection=True` and make the name in `configure_faults` match the `@ac.tool` name or the `maybe_fault` argument |
 | `required_step:charge` fails although the tool ran | Without an explicit step the step is named after the tool. Use `required_step:payments.charge`, or open `run.step("charge")` |
 | A call is missing from the trace | It ran outside a run, for example on a new plain thread or in `run_in_executor`. `ac.unrecorded_calls` counts these |
@@ -194,7 +225,7 @@ python -m agentcrash serve --port 8901
 | A proxy trace has no `run_end` | The client killed the proxy. The lines written so far still verify |
 | `401 unauthorized` from `/v1/*` | `AGENTCRASH_API_TOKENS` is set; send `api_key` in `WorkflowConfig` |
 
-## 6. Where next
+## 7. Where next
 
 - [Overview](overview.md): problem and design.
 - [Comparison](comparison.md): how AgentCrash differs from other projects.

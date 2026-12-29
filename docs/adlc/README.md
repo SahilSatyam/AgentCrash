@@ -18,8 +18,8 @@ Shipped surface in 0.4.0, one line each:
 - **Control plane:** `agentcrash serve`, `/v1` API, Lab UI, bearer auth via `AGENTCRASH_API_TOKENS`. Default store is SQLite WAL (`AGENTCRASH_STORAGE=sqlite`). `memory` and Postgres (`AGENTCRASH_DB_URL`) are selectable.
 - **CLI:** `agentcrash check` and `agentcrash serve` only (plus `--version`). `check` flags include `--verify-chain`, `--signing-key`, `--fuzz`, `--max-cases`, `--seed`, `--scan-pii`. Exit codes for `check`: 0 PASS, 1 FAIL or PII leak, 2 usage or config, 3 corrupt trace. On Windows, `python -m agentcrash` is equivalent to the console script.
 
-Built after 0.4.0 and not yet released: `@ac.tool`, `InjectedTimeout`, the `mutating` and `untrusted` event fields, the run manifest, `rules/v1`, `agentcrash mcp-proxy`, the checkout reference workflow, Windows in CI, and the `tool_succeeded:<tool>` and `exactly_once:<tool>[,key=<pointer>]` verdict checks.
-Not shipped. The rest of the PRD's 0.5.0 work is specified and not built: HTTP interceptor, the real-agent run, `rate_limit` / `stale_read` / `duplicate_delivery`, `bounded_retries` / `no_action_after_untrusted`, claims blocks, JUnit, `--baseline`, `agentcrash bundle` / `verify`, the ODRL conversion workflow. There is no per-framework adapter package.
+Built after 0.4.0 and not yet released: `@ac.tool`, `InjectedTimeout`, the `mutating` and `untrusted` event fields, the run manifest, `rules/v1`, `agentcrash mcp-proxy`, `agentcrash intercept` with the `httpx2` HTTP interceptor, the checkout reference workflow, Windows in CI, and the `tool_succeeded:<tool>` and `exactly_once:<tool>[,key=<pointer>]` verdict checks.
+Not shipped. The rest of the PRD's 0.5.0 work is specified and not built: the real-agent run, `rate_limit` / `stale_read` / `duplicate_delivery`, `bounded_retries` / `no_action_after_untrusted`, claims blocks, JUnit, `--baseline`, `agentcrash bundle` / `verify`, the ODRL conversion workflow. There is no per-framework adapter package.
 
 Features from the original prototype (scenario runner, `run`/`diagnose`/`replay` commands, model adapter, bundled domain demo) were removed in 0.3.0. See ADR-009 and `CHANGELOG.md`. Generic diagnose and replay stay on the PRD backlog until a user asks.
 
@@ -49,7 +49,7 @@ Forward plan, from the PRD.
 | Milestone | Scope | Exit | Status |
 |---|---|---|---|
 | V0 | FR-DOC-1..4, FR-INT-1, FR-INT-4 | Docs consistent with 0.4.0 and this positioning; decorator parity test passes | Done, unreleased |
-| V1 | FR-INT-2, FR-INT-3, FR-INT-5, FR-REF-1, FR-REF-2 | MCP and HTTP paths each produce a verdict; the real-agent integration log is written; then run the validation gate | Partly done, unreleased: MCP proxy and checkout workflow. Not the HTTP interceptor or the real-agent run |
+| V1 | FR-INT-2, FR-INT-3, FR-INT-5, FR-REF-1, FR-REF-2 | MCP and HTTP paths each produce a verdict; the real-agent integration log is written; then run the validation gate | Partly done, unreleased: MCP proxy, HTTP interceptor and checkout workflow. Not the real-agent run |
 | V2 | FR-FLT-1..3, FR-INV-1..4, FR-CI-1, FR-CI-2 | Every built-in invariant has a claims block; the CI example parses JUnit | Not started |
 | V3 | FR-EVD-1..3, FR-EVD-5, then FR-EVD-4 and FR-REF-3 if the gate allows | Bundle verifies offline; a one-byte trace change fails `verify` | Not started |
 
@@ -110,7 +110,7 @@ Check    deterministic invariants -> PASS / FAIL (exit 0 / 1). No model in the v
 Propose  opt-in: model suggests a policy_patch/v1; schema gate; human reviews the diff
 ```
 
-The MCP proxy is a second way to wrap, built and unreleased. The 0.5.0 plan also adds an HTTP interceptor and a bundle a second person can re-check. Those two do not exist yet.
+The MCP proxy and the HTTP interceptor are additional ways to wrap, built and unreleased. The 0.5.0 plan also adds a bundle a second person can re-check. The bundle does not exist yet.
 
 ## Anchors (verifiable in code at 0.4.0)
 
